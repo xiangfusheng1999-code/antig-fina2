@@ -1,0 +1,465 @@
+/**
+ * Settings Page
+ */
+import { assetService, exchangeRateService } from '../db/database.js';
+import { refreshExchangeRates, getExchangeRates, formatCurrency } from '../services/exchangeRate.js';
+import { downloadSampleCSV } from '../services/csvParser.js';
+import { icons } from '../components/navbar.js';
+import { ALPHA_VANTAGE_API_KEY } from '../services/stockApi.js';
+
+/**
+ * Export all assets to JSON file
+ */
+async function exportData() {
+  try {
+    const assets = await assetService.getAll();
+    const rates = await exchangeRateService.getAll();
+
+    const exportData = {
+      version: '1.0',
+      exportedAt: new Date().toISOString(),
+      assets: assets,
+      exchangeRates: rates
+    };
+
+    const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `财务数据备份_${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    return { success: true, count: assets.length };
+  } catch (error) {
+    console.error('Export failed:', error);
+    throw error;
+  }
+}
+
+/**
+ * Import assets from JSON file
+ */
+async function importData(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+
+    reader.onload = async (e) => {
+      try {
+        const data = JSON.parse(e.target.result);
+
+        if (!data.assets || !Array.isArray(data.assets)) {
+          throw new Error('无效的备份文件格式');
+        }
+
+        // Import assets
+        let imported = 0;
+        for (const asset of data.assets) {
+          // Remove id to create new records
+          const { id, ...assetData } = asset;
+          await assetService.add(assetData);
+          imported++;
+        }
+
+        // Import exchange rates if present
+        if (data.exchangeRates && Array.isArray(data.exchangeRates)) {
+          for (const rate of data.exchangeRates) {
+            await exchangeRateService.set(rate.currency, rate.rate);
+          }
+        }
+
+        resolve({ success: true, imported });
+      } catch (error) {
+        reject(error);
+      }
+    };
+
+    reader.onerror = () => reject(new Error('读取文件失败'));
+    reader.readAsText(file);
+  });
+}
+
+/**
+ * Render settings page
+ */
+export async function renderSettings(container, options = {}) {
+  const rates = await getExchangeRates();
+  const cachedRates = await exchangeRateService.getAll();
+  const assets = await assetService.getAll();
+  const iconsLocal = {
+    refresh: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>',
+    download: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>',
+    upload: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>',
+    trash: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>',
+    warning: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>',
+    activity: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>',
+    terminal: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>'
+  };
+
+  const lastUpdate = cachedRates.length > 0
+    ? new Date(cachedRates[0].updatedAt).toLocaleString('zh-CN')
+    : '从未更新';
+
+  // Default options
+  const { mcpExpanded = false, mcpProxyMode = true } = options;
+
+  container.innerHTML = `
+    <div class="page">
+      <div class="container">
+        <div class="page-header">
+          <h1 class="page-title">设置</h1>
+          <p class="page-subtitle">管理应用设置和数据</p>
+        </div>
+        
+        <div class="grid gap-6" style="max-width: 600px;">
+          <!-- Exchange Rates -->
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">汇率设置</h3>
+            </div>
+            <div class="flex flex-col gap-4">
+              <div class="flex justify-between items-center">
+                <div>
+                  <div class="font-medium">USD (美元)</div>
+                  <div class="text-sm text-secondary">1 USD = ${rates.USD?.toFixed(4) || '-'} CNY</div>
+                </div>
+              </div>
+              <div class="flex justify-between items-center">
+                <div>
+                  <div class="font-medium">HKD (港币)</div>
+                  <div class="text-sm text-secondary">1 HKD = ${rates.HKD?.toFixed(4) || '-'} CNY</div>
+                </div>
+              </div>
+              <div class="text-sm text-secondary">
+                上次更新: ${lastUpdate}
+              </div>
+              
+              <div class="flex gap-2">
+                <button class="btn btn-secondary flex-1" id="refresh-rates">
+                    ${iconsLocal.refresh}
+                    刷新汇率
+                </button>
+                <button class="btn ${mcpExpanded ? 'btn-primary' : 'btn-outline'}" id="toggle-mcp-debug" title="Alpha Vantage MCP 调试">
+                    ${iconsLocal.terminal}
+                    MCP 调试
+                </button>
+              </div>
+
+              <!-- Collapsible MCP Console -->
+              <div id="mcp-debug-area" class="${mcpExpanded ? '' : 'hidden'}" style="border-top: 1px solid var(--color-border); padding-top: 1rem; margin-top: 0.5rem;">
+                <div class="flex justify-between items-center mb-2">
+                    <span class="text-sm font-medium">MCP 实时调试终端</span>
+                    <div class="flex items-center gap-2">
+                      <button class="btn btn-sm btn-primary" id="run-mcp-test" style="font-size: 12px; padding: 4px 8px;">
+                          开始测试
+                      </button>
+                    </div>
+                </div>
+                <div class="bg-black rounded p-3" id="mcp-console" style="background-color: #000; font-family: monospace; font-size: 12px; height: 250px; overflow-y: auto;">
+                    <div class="text-secondary mb-2" style="border-bottom: 1px solid #333; padding-bottom: 4px;">> 等待指令... (自动代理模式)</div>
+                    <div id="mcp-logs" class="flex flex-col gap-1"></div>
+                </div>
+                <div class="text-xs text-secondary mt-2">
+                    * 请求通过 Vite 开发服务器代理转发至 mcp.alphavantage.co。
+                </div>
+              </div>
+
+            </div>
+          </div>
+          
+          <!-- Data Backup -->
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">数据备份</h3>
+            </div>
+            <div class="flex flex-col gap-4">
+              <div class="alert alert-warning" style="margin: 0;">
+                <span class="alert-icon">${iconsLocal.warning}</span>
+                <div>建议定期备份数据，防止浏览器清除本地存储导致数据丢失</div>
+              </div>
+              
+              <div>
+                <div class="font-medium mb-2">导出数据备份</div>
+                <p class="text-sm text-secondary mb-3">将所有资产数据导出为 JSON 文件（当前共 ${assets.length} 项资产）</p>
+                <button class="btn btn-primary" id="export-data" ${assets.length === 0 ? 'disabled' : ''}>
+                  ${iconsLocal.download}
+                  导出备份
+                </button>
+              </div>
+              
+              <hr style="border: none; border-top: 1px solid var(--color-border);">
+              
+              <div>
+                <div class="font-medium mb-2">恢复数据备份</div>
+                <p class="text-sm text-secondary mb-3">从之前导出的 JSON 备份文件恢复数据</p>
+                <div class="file-input-wrapper">
+                  <input type="file" class="file-input" id="import-backup" accept=".json">
+                  <label class="file-input-label" for="import-backup">
+                    ${iconsLocal.upload}
+                    选择备份文件
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+          
+          <!-- Data Management -->
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">数据管理</h3>
+            </div>
+            <div class="flex flex-col gap-4">
+              <div>
+                <div class="font-medium mb-2">下载 CSV 示例文件</div>
+                <p class="text-sm text-secondary mb-3">获取导入模板，了解正确的 CSV 格式</p>
+                <button class="btn btn-secondary" id="download-sample">
+                  ${iconsLocal.download}
+                  下载示例
+                </button>
+              </div>
+              
+              <hr style="border: none; border-top: 1px solid var(--color-border);">
+              
+              <div>
+                <div class="font-medium mb-2 text-danger">清空所有数据</div>
+                <p class="text-sm text-secondary mb-3">删除所有资产记录，此操作不可恢复</p>
+                <button class="btn btn-danger" id="clear-data">
+                  ${iconsLocal.trash}
+                  清空数据
+                </button>
+              </div>
+            </div>
+          </div>
+          
+          <!-- About -->
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">关于</h3>
+            </div>
+            <div class="flex flex-col gap-2 text-sm text-secondary">
+              <p><strong>个人跨市场财务汇总 Dashboard</strong></p>
+              <p>版本: 1.0.0</p>
+              <p>所有数据存储在浏览器本地 (IndexedDB)，不会上传到任何服务器。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  // --- Event Listeners ---
+
+  // Toggle MCP Debug
+  container.querySelector('#toggle-mcp-debug')?.addEventListener('click', () => {
+    const area = container.querySelector('#mcp-debug-area');
+    const isHidden = area.classList.toggle('hidden');
+
+    const btn = container.querySelector('#toggle-mcp-debug');
+    if (isHidden) {
+      btn.classList.remove('btn-primary');
+      btn.classList.add('btn-outline');
+    } else {
+      btn.classList.remove('btn-outline');
+      btn.classList.add('btn-primary');
+    }
+  });
+
+  // Run MCP Test (Real)
+  container.querySelector('#run-mcp-test')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const logsDiv = container.querySelector('#mcp-logs');
+    const consoleDiv = container.querySelector('#mcp-console');
+
+    btn.disabled = true;
+    btn.textContent = '测试中...';
+    logsDiv.innerHTML = '';
+
+    const log = (msg, color = '#d4d4d4') => {
+      const div = document.createElement('div');
+      div.style.color = color;
+      div.textContent = msg;
+      logsDiv.appendChild(div);
+      consoleDiv.scrollTop = consoleDiv.scrollHeight;
+    };
+
+    const appendCode = (code) => {
+      const pre = document.createElement('pre');
+      pre.style.color = '#b5cea8';
+      pre.style.margin = '4px 0';
+      pre.style.fontSize = '11px';
+      pre.textContent = typeof code === 'string' ? code : JSON.stringify(code, null, 2);
+      logsDiv.appendChild(pre);
+    };
+
+    try {
+      // Use Vite proxy path
+      const baseUrl = '/mcp-proxy';
+
+      log(`开始 MCP 连接测试 (Vite Proxy)...`, '#9cdcfe');
+      const MCP_URL = `${baseUrl}?apikey=${ALPHA_VANTAGE_API_KEY}`;
+
+      // 1. Initialize
+      log(`\n> POST /initialize`, '#ce9178');
+      const initPayload = {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'antig-fina-client', version: '1.0.0' }
+        }
+      };
+
+      const initResp = await fetch(MCP_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(initPayload)
+      });
+
+      if (!initResp.ok) {
+        const errText = await initResp.text().catch(() => '');
+        throw new Error(`HTTP Error: ${initResp.status} ${errText}`);
+      }
+
+      const initResult = await initResp.json();
+      log('< Response:', '#6a9955');
+      appendCode(initResult);
+
+      // 2. List Tools
+      log(`\n> POST /tools/list`, '#ce9178');
+      const listPayload = {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/list',
+        params: {}
+      };
+      const listResp = await fetch(MCP_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(listPayload)
+      });
+      const listResult = await listResp.json();
+      log('< Response (Tools Count: ' + (listResult.result?.tools?.length || 0) + '):', '#6a9955');
+
+      // 3. Call Tool
+      log(`\n> POST /tools/call (CURRENCY_EXCHANGE_RATE)`, '#ce9178');
+      const callPayload = {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'CURRENCY_EXCHANGE_RATE',
+          arguments: { from_currency: 'USD', to_currency: 'CNY' }
+        }
+      };
+
+      const callResp = await fetch(MCP_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(callPayload)
+      });
+      const callResult = await callResp.json();
+      log('< Response:', '#6a9955');
+      appendCode(callResult);
+
+      log('\n测试完成。', '#9cdcfe');
+
+    } catch (error) {
+      log('\n!! 发生错误 !!', '#f14c4c');
+      log(error.toString(), '#f14c4c');
+      if (error.message.includes('404')) {
+        log('提示: 如果收到 404，请确认已重启开发服务器以加载新的代理配置。', '#dcdcaa');
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '开始测试';
+    }
+  });
+
+  // Refresh rates button
+  container.querySelector('#refresh-rates')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const originalText = btn.innerHTML;
+
+    // Capture current state before locking UI
+    const isMcpVisible = !container.querySelector('#mcp-debug-area').classList.contains('hidden');
+
+    btn.disabled = true;
+    btn.innerHTML = `${iconsLocal.refresh} 刷新中...`;
+
+    try {
+      await refreshExchangeRates();
+      // Re-render page to show new rates, passing state (no proxy toggle anymore)
+      await renderSettings(container, { mcpExpanded: isMcpVisible });
+    } catch (error) {
+      console.error('Failed to refresh rates:', error);
+      alert('刷新汇率失败，请稍后重试');
+      btn.disabled = false;
+      btn.innerHTML = originalText;
+    }
+  });
+
+  // Export data button
+  container.querySelector('#export-data')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.innerHTML = `${iconsLocal.download} 导出中...`;
+
+    try {
+      const result = await exportData();
+      alert(`成功导出 ${result.count} 项资产数据`);
+    } catch (error) {
+      console.error('Export failed:', error);
+      alert('导出失败，请重试');
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = `${iconsLocal.download} 导出备份`;
+    }
+  });
+
+  // Import backup file
+  container.querySelector('#import-backup')?.addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    if (confirm(`确定要从 "${file.name}" 恢复数据吗？这将添加备份中的资产到当前列表。`)) {
+      try {
+        const result = await importData(file);
+        alert(`成功恢复 ${result.imported} 项资产数据`);
+        // Re-render page to update asset count
+        await renderSettings(container);
+      } catch (error) {
+        console.error('Import failed:', error);
+        alert(`恢复失败: ${error.message}`);
+      }
+    }
+
+    // Clear file input
+    e.target.value = '';
+  });
+
+  // Download sample button
+  container.querySelector('#download-sample')?.addEventListener('click', () => {
+    downloadSampleCSV();
+  });
+
+  // Clear data button
+  container.querySelector('#clear-data')?.addEventListener('click', async () => {
+    if (confirm('确定要清空所有资产数据吗？此操作不可恢复！')) {
+      if (confirm('再次确认：这将删除所有资产记录，确定继续吗？')) {
+        try {
+          await assetService.clearAll();
+          alert('数据已清空');
+          // Navigate to dashboard
+          window.dispatchEvent(new CustomEvent('navigate', { detail: 'dashboard' }));
+        } catch (error) {
+          console.error('Failed to clear data:', error);
+          alert('清空数据失败');
+        }
+      }
+    }
+  });
+}

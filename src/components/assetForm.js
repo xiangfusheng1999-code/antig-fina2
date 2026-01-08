@@ -1,0 +1,431 @@
+/**
+ * Asset Form Component with Stock Search Autocomplete
+ */
+import { assetService } from '../db/database.js';
+import { icons } from './navbar.js';
+import { searchStocks, getStockQuote } from '../services/stockApi.js';
+
+const MARKETS = ['A股', '美股', '港股', '现金', '国债'];
+const CURRENCIES = {
+  'A股': 'CNY',
+  '美股': 'USD',
+  '港股': 'HKD',
+  '现金': 'CNY',
+  '国债': 'CNY'
+};
+
+// 不需要股票搜索的市场类型
+const NON_STOCK_MARKETS = ['现金', '国债'];
+
+// Debounce helper
+function debounce(fn, delay) {
+  let timeoutId;
+  return (...args) => {
+    clearTimeout(timeoutId);
+    timeoutId = setTimeout(() => fn(...args), delay);
+  };
+}
+
+/**
+ * Create asset form modal with stock search
+ */
+export function createAssetFormModal(asset = null, onSave = null) {
+  const isEdit = !!asset;
+  let selectedStock = null;
+
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.id = 'asset-modal';
+
+  overlay.innerHTML = `
+    <div class="modal">
+      <div class="modal-header">
+        <h3 class="modal-title">${isEdit ? '编辑资产' : '添加资产'}</h3>
+        <button class="modal-close" id="modal-close">
+          ${icons.close}
+        </button>
+      </div>
+      <div class="modal-body">
+        <form id="asset-form" class="flex flex-col gap-4">
+          <!-- Stock Search with Autocomplete -->
+          <div class="form-group">
+            <label class="form-label" for="asset-name">
+              资产名称
+              <span class="text-secondary text-sm">（输入股票名称或代码搜索）</span>
+            </label>
+            <div class="autocomplete-container">
+              <input 
+                type="text" 
+                class="form-input" 
+                id="asset-name" 
+                placeholder="输入股票名称或代码搜索，如：茅台、AAPL、腾讯"
+                value="${asset?.name || ''}"
+                autocomplete="off"
+                required
+              >
+              <div class="autocomplete-dropdown hidden" id="autocomplete-dropdown">
+                <div class="autocomplete-loading hidden" id="autocomplete-loading">
+                  搜索中...
+                </div>
+                <div class="autocomplete-results" id="autocomplete-results"></div>
+                <div class="autocomplete-empty hidden" id="autocomplete-empty">
+                  未找到匹配的股票，您可以手动输入
+                </div>
+              </div>
+            </div>
+            <div class="stock-info hidden" id="stock-info">
+              <span class="badge badge-primary" id="stock-symbol"></span>
+              <span class="text-sm text-secondary" id="stock-price"></span>
+            </div>
+          </div>
+          
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label" for="asset-market">市场</label>
+              <select class="form-select" id="asset-market" required>
+                ${MARKETS.map(m => `
+                  <option value="${m}" ${asset?.market === m ? 'selected' : ''}>${m}</option>
+                `).join('')}
+              </select>
+            </div>
+            
+            <div class="form-group">
+              <label class="form-label" for="asset-currency">币种</label>
+              <select class="form-select" id="asset-currency" required>
+                <option value="CNY" ${asset?.currency === 'CNY' ? 'selected' : ''}>CNY (人民币)</option>
+                <option value="USD" ${asset?.currency === 'USD' ? 'selected' : ''}>USD (美元)</option>
+                <option value="HKD" ${asset?.currency === 'HKD' ? 'selected' : ''}>HKD (港币)</option>
+              </select>
+            </div>
+          </div>
+          
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label" for="asset-quantity">数量/份额</label>
+              <input 
+                type="number" 
+                class="form-input" 
+                id="asset-quantity" 
+                placeholder="100"
+                step="any"
+                min="0"
+                value="${asset?.quantity || ''}"
+                required
+              >
+            </div>
+            
+            <div class="form-group">
+              <label class="form-label" for="asset-price">
+                单价
+                <button type="button" class="btn btn-ghost btn-sm hidden" id="refresh-price-btn" title="刷新价格">
+                  ${icons.refresh}
+                </button>
+              </label>
+              <input 
+                type="number" 
+                class="form-input" 
+                id="asset-price" 
+                placeholder="自动获取或手动输入"
+                step="any"
+                min="0"
+                value="${asset?.price || ''}"
+                required
+              >
+            </div>
+          </div>
+          
+          <div class="form-group">
+            <label class="form-label" for="asset-type">类型（可选）</label>
+            <input 
+              type="text" 
+              class="form-input" 
+              id="asset-type" 
+              placeholder="股票、存款、债券..."
+              value="${asset?.type || ''}"
+            >
+          </div>
+        </form>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="modal-cancel">取消</button>
+        <button class="btn btn-primary" id="modal-save">${isEdit ? '保存' : '添加'}</button>
+      </div>
+    </div>
+  `;
+
+  // Get elements
+  const nameInput = overlay.querySelector('#asset-name');
+  const dropdown = overlay.querySelector('#autocomplete-dropdown');
+  const resultsContainer = overlay.querySelector('#autocomplete-results');
+  const loadingEl = overlay.querySelector('#autocomplete-loading');
+  const emptyEl = overlay.querySelector('#autocomplete-empty');
+  const stockInfo = overlay.querySelector('#stock-info');
+  const stockSymbol = overlay.querySelector('#stock-symbol');
+  const stockPrice = overlay.querySelector('#stock-price');
+  const marketSelect = overlay.querySelector('#asset-market');
+  const currencySelect = overlay.querySelector('#asset-currency');
+  const priceInput = overlay.querySelector('#asset-price');
+  const typeInput = overlay.querySelector('#asset-type');
+  const refreshPriceBtn = overlay.querySelector('#refresh-price-btn');
+
+  // Close modal handler
+  const closeModal = () => {
+    overlay.classList.remove('active');
+    setTimeout(() => overlay.remove(), 200);
+  };
+
+  // Show dropdown
+  const showDropdown = () => {
+    dropdown.classList.remove('hidden');
+  };
+
+  // Hide dropdown
+  const hideDropdown = () => {
+    dropdown.classList.add('hidden');
+    loadingEl.classList.add('hidden');
+    emptyEl.classList.add('hidden');
+    resultsContainer.innerHTML = '';
+  };
+
+  // Handle stock selection
+  const selectStock = async (stock) => {
+    selectedStock = stock;
+    nameInput.value = `${stock.symbol} - ${stock.name}`;
+    hideDropdown();
+
+    // Update form fields based on stock
+    marketSelect.value = stock.market;
+    currencySelect.value = stock.currency;
+    typeInput.value = '股票';
+
+    // Show stock info
+    stockSymbol.textContent = stock.symbol;
+    stockInfo.classList.remove('hidden');
+    refreshPriceBtn.classList.remove('hidden');
+
+    // Fetch real-time price
+    await fetchAndSetPrice(stock.symbol);
+  };
+
+  // Fetch and set price
+  const fetchAndSetPrice = async (symbol) => {
+    stockPrice.textContent = '获取价格中...';
+
+    try {
+      const quote = await getStockQuote(symbol);
+      if (quote && quote.price) {
+        priceInput.value = quote.price.toFixed(2);
+        const changeClass = quote.change >= 0 ? 'text-success' : 'text-danger';
+        const changeSign = quote.change >= 0 ? '+' : '';
+        stockPrice.innerHTML = `
+          当前价: ${quote.price.toFixed(2)} 
+          <span class="${changeClass}">(${changeSign}${quote.changePercent?.toFixed(2) || 0}%)</span>
+        `;
+      } else {
+        stockPrice.textContent = '价格获取失败，请手动输入';
+      }
+    } catch (error) {
+      console.error('Failed to fetch price:', error);
+      stockPrice.textContent = '价格获取失败';
+    }
+  };
+
+  // Search stocks with debounce
+  const performSearch = debounce(async (query) => {
+    if (query.length < 1) {
+      hideDropdown();
+      return;
+    }
+
+    showDropdown();
+    loadingEl.classList.remove('hidden');
+    emptyEl.classList.add('hidden');
+    resultsContainer.innerHTML = '';
+
+    try {
+      const results = await searchStocks(query);
+      loadingEl.classList.add('hidden');
+
+      if (results.length === 0) {
+        emptyEl.classList.remove('hidden');
+      } else {
+        resultsContainer.innerHTML = results.map(stock => `
+          <div class="autocomplete-item" data-symbol="${stock.symbol}">
+            <div class="autocomplete-item-main">
+              <span class="autocomplete-symbol">${stock.symbol}</span>
+              <span class="autocomplete-name">${stock.name}</span>
+            </div>
+            <span class="badge badge-${getMarketBadge(stock.market)}">${stock.market}</span>
+          </div>
+        `).join('');
+
+        // Add click handlers to results
+        resultsContainer.querySelectorAll('.autocomplete-item').forEach((item, index) => {
+          item.addEventListener('click', () => {
+            selectStock(results[index]);
+          });
+        });
+      }
+    } catch (error) {
+      console.error('Search error:', error);
+      loadingEl.classList.add('hidden');
+      emptyEl.textContent = '搜索失败，请手动输入';
+      emptyEl.classList.remove('hidden');
+    }
+  }, 300);
+
+  // Check if current market is non-stock type
+  const isNonStockMarket = () => NON_STOCK_MARKETS.includes(marketSelect.value);
+
+  // Update UI based on market type
+  const updateUIForMarketType = () => {
+    if (isNonStockMarket()) {
+      // 非股票市场：隐藏搜索相关UI，更新placeholder
+      hideDropdown();
+      stockInfo.classList.add('hidden');
+      refreshPriceBtn.classList.add('hidden');
+      nameInput.placeholder = '输入资产名称，如：银行存款、工资、储蓄等';
+      overlay.querySelector('.form-label span')?.remove(); // 移除搜索提示
+      // 对于现金，单价默认为1
+      if (marketSelect.value === '现金' && !priceInput.value) {
+        priceInput.value = '1';
+      }
+    } else {
+      // 股票市场：显示搜索相关提示
+      nameInput.placeholder = '输入股票名称或代码搜索，如：茅台、AAPL、腾讯';
+    }
+  };
+
+  // Name input event listeners
+  nameInput.addEventListener('input', (e) => {
+    const query = e.target.value.trim();
+    selectedStock = null;
+    stockInfo.classList.add('hidden');
+    refreshPriceBtn.classList.add('hidden');
+
+    // 只有股票市场才触发搜索
+    if (!isNonStockMarket()) {
+      performSearch(query);
+    } else {
+      hideDropdown();
+    }
+  });
+
+  nameInput.addEventListener('focus', () => {
+    // 只有股票市场才在focus时触发搜索
+    if (!isNonStockMarket() && nameInput.value.trim().length > 0 && !selectedStock) {
+      performSearch(nameInput.value.trim());
+    }
+  });
+
+  // Hide dropdown when clicking outside
+  overlay.addEventListener('click', (e) => {
+    if (!e.target.closest('.autocomplete-container')) {
+      hideDropdown();
+    }
+    if (e.target === overlay) {
+      closeModal();
+    }
+  });
+
+  // Refresh price button
+  refreshPriceBtn.addEventListener('click', async () => {
+    if (selectedStock) {
+      await fetchAndSetPrice(selectedStock.symbol);
+    }
+  });
+
+  // Auto-select currency based on market and update UI
+  marketSelect.addEventListener('change', (e) => {
+    const market = e.target.value;
+
+    // 更新币种
+    if (!selectedStock && CURRENCIES[market]) {
+      currencySelect.value = CURRENCIES[market];
+    }
+
+    // 更新UI（隐藏/显示股票搜索相关元素）
+    updateUIForMarketType();
+
+    // 如果是非股票市场，清空之前的股票选择
+    if (isNonStockMarket()) {
+      selectedStock = null;
+      stockInfo.classList.add('hidden');
+      refreshPriceBtn.classList.add('hidden');
+    }
+  });
+
+  // 初始化UI状态（根据默认选择的市场）
+  updateUIForMarketType();
+
+  // Save asset
+  const saveAsset = async () => {
+    const form = overlay.querySelector('#asset-form');
+    if (!form.checkValidity()) {
+      form.reportValidity();
+      return;
+    }
+
+    const assetData = {
+      name: nameInput.value.trim(),
+      symbol: selectedStock?.symbol || null,
+      market: marketSelect.value,
+      currency: currencySelect.value,
+      quantity: parseFloat(overlay.querySelector('#asset-quantity').value),
+      price: parseFloat(priceInput.value),
+      type: typeInput.value.trim() || '股票'
+    };
+
+    try {
+      if (isEdit) {
+        await assetService.update(asset.id, assetData);
+      } else {
+        await assetService.add(assetData);
+      }
+
+      closeModal();
+      if (onSave) onSave();
+    } catch (error) {
+      console.error('Failed to save asset:', error);
+      alert('保存失败，请重试');
+    }
+  };
+
+  // Event bindings
+  overlay.querySelector('#modal-close').addEventListener('click', closeModal);
+  overlay.querySelector('#modal-cancel').addEventListener('click', closeModal);
+  overlay.querySelector('#modal-save').addEventListener('click', saveAsset);
+
+  // Show modal
+  document.body.appendChild(overlay);
+  requestAnimationFrame(() => {
+    overlay.classList.add('active');
+    nameInput.focus();
+  });
+
+  return overlay;
+}
+
+// Helper function
+function getMarketBadge(market) {
+  const badges = {
+    'A股': 'a-share',
+    '美股': 'us-stock',
+    '港股': 'hk-stock'
+  };
+  return badges[market] || 'primary';
+}
+
+/**
+ * Show add asset modal
+ */
+export function showAddAssetModal(onSave) {
+  return createAssetFormModal(null, onSave);
+}
+
+/**
+ * Show edit asset modal
+ */
+export function showEditAssetModal(asset, onSave) {
+  return createAssetFormModal(asset, onSave);
+}
