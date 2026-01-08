@@ -88,7 +88,7 @@ export const icons = {
 /**
  * Navigation bar component
  */
-export function createNavbar(currentPage = 'dashboard') {
+export function createNavbar(currentPage = 'dashboard', user = null) {
     const nav = document.createElement('nav');
     nav.className = 'navbar';
     nav.innerHTML = `
@@ -117,6 +117,10 @@ export function createNavbar(currentPage = 'dashboard') {
           </a>
         </li>
       </ul>
+      <div class="navbar-actions">
+        <span class="navbar-user">${user?.email || '已登录'}</span>
+        <button class="btn btn-ghost btn-sm" id="logout-btn">退出</button>
+      </div>
     </div>
   `;
 

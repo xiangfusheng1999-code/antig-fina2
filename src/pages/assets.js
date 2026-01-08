@@ -5,7 +5,7 @@ import { assetService } from '../db/database.js';
 import { icons } from '../components/navbar.js';
 import { showAddAssetModal } from '../components/assetForm.js';
 import { createAssetList } from '../components/assetList.js';
-import { importFromCSV, downloadSampleCSV } from '../services/csvParser.js';
+import { importFromCSV, downloadAssetsCSV } from '../services/csvParser.js';
 import { getStockQuote } from '../services/stockApi.js';
 
 /**
@@ -75,6 +75,10 @@ export async function renderAssets(container) {
               ${icons.refresh}
               刷新价格
             </button>
+            <button class="btn btn-secondary" id="export-csv-btn">
+              ${icons.download}
+              导出 CSV
+            </button>
             <div class="file-input-wrapper">
               <input type="file" class="file-input" id="csv-import" accept=".csv,.txt">
               <label class="file-input-label" for="csv-import">
@@ -109,6 +113,7 @@ export async function renderAssets(container) {
   const importStatus = container.querySelector('#import-status');
   const refreshStatus = container.querySelector('#refresh-status');
   const refreshBtn = container.querySelector('#refresh-all-btn');
+  const exportCsvBtn = container.querySelector('#export-csv-btn');
 
   // Refresh function
   const refreshList = async () => {
@@ -175,6 +180,11 @@ export async function renderAssets(container) {
     }
   });
 
+  // Export CSV button
+  exportCsvBtn.addEventListener('click', () => {
+    downloadAssetsCSV();
+  });
+
   // Add asset button
   container.querySelector('#add-asset-btn').addEventListener('click', () => {
     showAddAssetModal(refreshList);
@@ -212,11 +222,11 @@ export async function renderAssets(container) {
             <span class="alert-icon">${icons.warning}</span>
             <div>
               没有成功导入任何资产。请检查 CSV 格式是否正确。
-              <button class="btn btn-ghost btn-sm mt-2" id="download-sample">下载示例文件</button>
+              <button class="btn btn-ghost btn-sm mt-2" id="download-sample">下载当前数据 CSV</button>
             </div>
           </div>
         `;
-        importStatus.querySelector('#download-sample')?.addEventListener('click', downloadSampleCSV);
+        importStatus.querySelector('#download-sample')?.addEventListener('click', downloadAssetsCSV);
       }
 
       // Clear file input
@@ -234,11 +244,11 @@ export async function renderAssets(container) {
           <span class="alert-icon">${icons.warning}</span>
           <div>
             导入失败: ${error.message}
-            <button class="btn btn-ghost btn-sm mt-2" id="download-sample">下载示例文件</button>
+            <button class="btn btn-ghost btn-sm mt-2" id="download-sample">下载当前数据 CSV</button>
           </div>
         </div>
       `;
-      importStatus.querySelector('#download-sample')?.addEventListener('click', downloadSampleCSV);
+      importStatus.querySelector('#download-sample')?.addEventListener('click', downloadAssetsCSV);
     }
   });
 

@@ -14,13 +14,18 @@ const COLUMN_MAPPING = {
     '数量': 'quantity',
     '价格': 'price',
     '币种': 'currency',
+    '代码': 'symbol',
+    '股票代码': 'symbol',
+    '证券代码': 'symbol',
     // English column names
     'name': 'name',
     'market': 'market',
     'type': 'type',
     'quantity': 'quantity',
     'price': 'price',
-    'currency': 'currency'
+    'currency': 'currency',
+    'symbol': 'symbol',
+    'ticker': 'symbol'
 };
 
 // Market value mapping
@@ -76,6 +81,53 @@ function normalizeCurrency(value) {
     if (!value) return 'CNY';
     const normalized = value.toLowerCase().trim();
     return CURRENCY_MAPPING[normalized] || value.toUpperCase();
+}
+
+/**
+ * Normalize symbol based on market
+ */
+function normalizeSymbol(symbol, market) {
+    if (!symbol) return null;
+    const trimmed = symbol.trim().toUpperCase();
+
+    if (market === 'A股') {
+        if (/^\d{6}\.(SS|SZ|SHH|SHZ)$/.test(trimmed)) {
+            return trimmed;
+        }
+        if (/^\d{6}$/.test(trimmed)) {
+            return trimmed.startsWith('6') ? `${trimmed}.SS` : `${trimmed}.SZ`;
+        }
+    }
+
+    if (market === '港股') {
+        if (/^\d{4,5}\.HK$/.test(trimmed)) {
+            return trimmed;
+        }
+        if (/^\d{4,5}$/.test(trimmed)) {
+            return `${trimmed}.HK`;
+        }
+    }
+
+    return trimmed;
+}
+
+/**
+ * Try to extract symbol from name like "AAPL - Apple"
+ */
+function extractSymbolFromName(name) {
+    if (!name) return null;
+    const match = name.match(/^\s*([A-Za-z0-9.\-]+)\s*[-–—]/);
+    if (match && match[1]) {
+        return match[1];
+    }
+    const leadingToken = name.match(/^\s*([A-Za-z0-9.\-]{2,})\s+/);
+    if (leadingToken && leadingToken[1]) {
+        return leadingToken[1];
+    }
+    if (/^[A-Za-z0-9.\-]+$/.test(name.trim())) {
+        return name.trim();
+    }
+    return null;
 }
 
 /**
@@ -138,7 +190,11 @@ export function parseCSV(file) {
                         type: mappedRow.type?.trim() || '股票',
                         quantity: parseFloat(mappedRow.quantity) || 0,
                         price: parseFloat(mappedRow.price) || 0,
-                        currency: normalizeCurrency(mappedRow.currency)
+                        currency: normalizeCurrency(mappedRow.currency),
+                        symbol: normalizeSymbol(
+                            mappedRow.symbol || extractSymbolFromName(mappedRow.name),
+                            normalizeMarket(mappedRow.market)
+                        )
                     };
 
                     // Validate
@@ -185,38 +241,47 @@ export async function importFromCSV(file) {
     };
 }
 
+function escapeCSV(value) {
+    const text = value === null || value === undefined ? '' : String(value);
+    const escaped = text.replace(/"/g, '""');
+    return /[",\n]/.test(escaped) ? `"${escaped}"` : escaped;
+}
+
 /**
- * Generate sample CSV content for download
+ * Generate CSV content from current assets
  */
-export function generateSampleCSV() {
-    const headers = ['名称', '市场', '类型', '数量', '价格', '币种'];
-    const samples = [
-        ['贵州茅台', 'A股', '股票', '100', '1800.00', 'CNY'],
-        ['Apple Inc.', '美股', '股票', '50', '175.50', 'USD'],
-        ['腾讯控股', '港股', '股票', '200', '350.00', 'HKD'],
-        ['招商银行活期', '现金', '存款', '1', '50000.00', 'CNY'],
-        ['10年期国债', '国债', '债券', '1', '100000.00', 'CNY']
-    ];
+export async function generateAssetsCSV() {
+    const headers = ['名称', '代码', '市场', '类型', '数量', '价格', '币种'];
+    const assets = await assetService.getAll();
+    const rows = assets.map(asset => ([
+        asset.name || '',
+        asset.symbol || '',
+        asset.market || '',
+        asset.type || '',
+        asset.quantity ?? '',
+        asset.price ?? '',
+        asset.currency || ''
+    ]));
 
     const csvContent = [
         headers.join(','),
-        ...samples.map(row => row.join(','))
+        ...rows.map(row => row.map(escapeCSV).join(','))
     ].join('\n');
 
     return csvContent;
 }
 
 /**
- * Download sample CSV file
+ * Download current assets as CSV file
  */
-export function downloadSampleCSV() {
-    const content = generateSampleCSV();
-    const blob = new Blob(['\ufeff' + content], { type: 'text/csv;charset=utf-8' }); // BOM for Excel
+export async function downloadAssetsCSV() {
+    const content = await generateAssetsCSV();
+    const blob = new Blob(['\ufeff' + content], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
 
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'sample_assets.csv';
+    link.download = `assets_${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

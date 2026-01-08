@@ -94,25 +94,31 @@ export async function searchStocks(query) {
         return [];
     }
 
-    try {
-        if (API_PROVIDER === 'ALPHA_VANTAGE') {
-            return await searchStocksAlphaVantage(query);
-        } else {
-            return await searchStocksFMP(query);
-        }
-    } catch (error) {
-        console.error('Stock search error:', error);
-        // 如果主 API 失败，尝试备用 API
+    const providers = API_PROVIDER === 'ALPHA_VANTAGE'
+        ? ['ALPHA_VANTAGE', 'FMP']
+        : ['FMP', 'ALPHA_VANTAGE'];
+
+    let lastResults = [];
+
+    for (const provider of providers) {
         try {
-            if (API_PROVIDER === 'FMP') {
-                console.log('FMP API failed, trying Alpha Vantage...');
-                return await searchStocksAlphaVantage(query);
+            const results = provider === 'ALPHA_VANTAGE'
+                ? await searchStocksAlphaVantage(query)
+                : await searchStocksFMP(query);
+
+            if (Array.isArray(results)) {
+                lastResults = results;
             }
-        } catch (fallbackError) {
-            console.error('Fallback API also failed:', fallbackError);
+
+            if (results && results.length > 0) {
+                return results;
+            }
+        } catch (error) {
+            console.error(`${provider} search error:`, error);
         }
-        return [];
     }
+
+    return lastResults;
 }
 
 /**

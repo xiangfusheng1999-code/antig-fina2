@@ -3,7 +3,7 @@
  */
 import { assetService, exchangeRateService } from '../db/database.js';
 import { refreshExchangeRates, getExchangeRates, formatCurrency } from '../services/exchangeRate.js';
-import { downloadSampleCSV } from '../services/csvParser.js';
+import { downloadAssetsCSV } from '../services/csvParser.js';
 import { icons } from '../components/navbar.js';
 import { ALPHA_VANTAGE_API_KEY } from '../services/stockApi.js';
 
@@ -177,15 +177,15 @@ export async function renderSettings(container, options = {}) {
             <div class="flex flex-col gap-4">
               <div class="alert alert-warning" style="margin: 0;">
                 <span class="alert-icon">${iconsLocal.warning}</span>
-                <div>建议定期备份数据，防止浏览器清除本地存储导致数据丢失</div>
+                <div>建议定期备份数据，防止账号异常或误操作导致数据丢失</div>
               </div>
               
               <div>
-                <div class="font-medium mb-2">导出数据备份</div>
-                <p class="text-sm text-secondary mb-3">将所有资产数据导出为 JSON 文件（当前共 ${assets.length} 项资产）</p>
+                <div class="font-medium mb-2">导出 JSON 备份</div>
+                <p class="text-sm text-secondary mb-3">将所有资产数据导出为 JSON 备份文件（当前共 ${assets.length} 项资产）</p>
                 <button class="btn btn-primary" id="export-data" ${assets.length === 0 ? 'disabled' : ''}>
                   ${iconsLocal.download}
-                  导出备份
+                  导出 JSON
                 </button>
               </div>
               
@@ -212,11 +212,11 @@ export async function renderSettings(container, options = {}) {
             </div>
             <div class="flex flex-col gap-4">
               <div>
-                <div class="font-medium mb-2">下载 CSV 示例文件</div>
-                <p class="text-sm text-secondary mb-3">获取导入模板，了解正确的 CSV 格式</p>
-                <button class="btn btn-secondary" id="download-sample">
+                <div class="font-medium mb-2">导出 CSV 数据</div>
+                <p class="text-sm text-secondary mb-3">下载当前资产数据为 CSV 文件</p>
+                <button class="btn btn-secondary" id="download-csv" ${assets.length === 0 ? 'disabled' : ''}>
                   ${iconsLocal.download}
-                  下载示例
+                  下载 CSV
                 </button>
               </div>
               
@@ -241,7 +241,7 @@ export async function renderSettings(container, options = {}) {
             <div class="flex flex-col gap-2 text-sm text-secondary">
               <p><strong>个人跨市场财务汇总 Dashboard</strong></p>
               <p>版本: 1.0.0</p>
-              <p>所有数据存储在浏览器本地 (IndexedDB)，不会上传到任何服务器。</p>
+              <p>所有数据存储在云端并与您的账号绑定，可多端同步使用。</p>
             </div>
           </div>
         </div>
@@ -410,13 +410,13 @@ export async function renderSettings(container, options = {}) {
 
     try {
       const result = await exportData();
-      alert(`成功导出 ${result.count} 项资产数据`);
+      alert(`成功导出 ${result.count} 项资产数据（JSON）`);
     } catch (error) {
       console.error('Export failed:', error);
       alert('导出失败，请重试');
     } finally {
       btn.disabled = false;
-      btn.innerHTML = `${iconsLocal.download} 导出备份`;
+      btn.innerHTML = `${iconsLocal.download} 导出 JSON`;
     }
   });
 
@@ -441,9 +441,9 @@ export async function renderSettings(container, options = {}) {
     e.target.value = '';
   });
 
-  // Download sample button
-  container.querySelector('#download-sample')?.addEventListener('click', () => {
-    downloadSampleCSV();
+  // Download CSV button
+  container.querySelector('#download-csv')?.addEventListener('click', () => {
+    downloadAssetsCSV();
   });
 
   // Clear data button
