@@ -6,6 +6,13 @@
 
 一个基于 Web 的个人财务数据汇总工具，支持 A 股、美股、港股及无风险资产的统一管理与可视化展示。采用极简的 Apple 风格设计，所有数据存储在本地，安全隐私。
 
+## 🌐 在线演示
+
+**体验地址**: [https://antig-fina2git-22242749-2e386.web.app](https://antig-fina2git-22242749-2e386.web.app)
+
+> [!NOTE]
+> 在线版本的数据存储在浏览器 IndexedDB 中，不同设备的数据互不共享。建议在常用浏览器中使用并定期导出备份数据。
+
 ## ✨ 主要功能
 
 - **多市场支持**：
@@ -255,6 +262,34 @@ npm run build
 
 ```bash
 npm run preview
+```
+
+### 部署到 Firebase Hosting
+
+**前提条件**: 已安装并登录 Firebase CLI
+
+```bash
+# 1. 构建生产版本
+npm run build
+
+# 2. 部署到 Firebase Hosting
+firebase deploy --only hosting
+```
+
+部署成功后会返回访问 URL。
+
+**首次部署**需要初始化 Firebase 项目：
+```bash
+# 选择现有项目或创建新项目
+firebase init hosting
+
+# 按提示配置：
+# - Public directory: dist
+# - Configure as SPA: Yes
+# - Set up automatic builds: No (可选)
+
+# 然后部署
+firebase deploy --only hosting
 ```
 
 ---
