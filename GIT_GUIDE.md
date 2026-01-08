@@ -77,19 +77,27 @@ git branch -d feature-new-charts
 
 ### 关联远程仓库（GitHub/GitLab等）
 
-```bash
-# 添加远程仓库
-git remote add origin https://github.com/yourusername/antig-fina2.git
+> [!IMPORTANT]
+> 首次上传到 GitHub，请参考项目根目录的 [GITHUB_SETUP.md](./GITHUB_SETUP.md) 文件，里面有详细的图文步骤说明和常见问题解答。
 
-# 查看远程仓库
+**快速设置（需先在 GitHub 上创建仓库）**：
+
+```bash
+# 1. 添加远程仓库（将 YOUR_USERNAME 替换为你的 GitHub 用户名）
+git remote add origin https://github.com/YOUR_USERNAME/antig-fina2.git
+
+# 2. 查看远程仓库配置
 git remote -v
 
-# 首次推送到远程仓库
+# 3. 首次推送到远程仓库
 git push -u origin master
 
-# 后续推送
+# 4. 后续推送（首次推送成功后）
 git push
 ```
+
+> [!TIP]
+> GitHub 已不再支持密码验证，推送时需要使用 Personal Access Token 或 SSH 密钥。详见 [GITHUB_SETUP.md](./GITHUB_SETUP.md)。
 
 ### 从远程仓库拉取
 ```bash
@@ -98,6 +106,18 @@ git pull
 
 # 仅拉取不合并
 git fetch
+```
+
+### 管理远程仓库
+```bash
+# 查看远程仓库信息
+git remote show origin
+
+# 修改远程仓库 URL
+git remote set-url origin NEW_URL
+
+# 删除远程仓库连接
+git remote remove origin
 ```
 
 ## 💾 备份和归档
