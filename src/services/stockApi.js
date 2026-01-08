@@ -19,8 +19,8 @@ const FMP_BASE = 'https://financialmodelingprep.com/api/v3';
 // Alpha Vantage API Configuration  
 // 获取免费 API Key: https://www.alphavantage.co/support/#api-key
 export const ALPHA_VANTAGE_API_KEY = 'MNXJ2IAPQZA9GX7G';
-// Use local proxy to avoid CORS
-const ALPHA_VANTAGE_BASE = '/av-api';
+// Direct API call (CORS is supported by Alpha Vantage)
+const ALPHA_VANTAGE_BASE = 'https://www.alphavantage.co/query';
 
 // ============================================
 
@@ -279,8 +279,15 @@ async function getStockQuoteSina(symbol) {
     }
 
     try {
-        const response = await fetch(`/sina-api/list=${sinaCode}`, {
-            headers: { 'Content-Type': 'application/javascript; charset=gbk' }
+        // Use CORS proxy for Sina API in production
+        // In development, Vite proxy will handle /sina-api
+        // In production, we need a CORS proxy or direct JSONP call
+        const corsProxy = 'https://corsproxy.io/?';
+        const sinaUrl = `http://hq.sinajs.cn/list=${sinaCode}`;
+        const response = await fetch(`${corsProxy}${encodeURIComponent(sinaUrl)}`, {
+            headers: {
+                'Accept': 'application/javascript, text/javascript, */*',
+            }
         });
 
         if (!response.ok) {

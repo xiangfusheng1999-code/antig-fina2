@@ -1,13 +1,12 @@
 /**
- * Exchange Rate API Service
- * Uses Alpha Vantage API via local proxy (to avoid CORS)
+ * Exchange Rate Service using Alpha Vantage API
+ * Free tier: 25 requests/day
  */
 import { exchangeRateService } from '../db/database.js';
 import { ALPHA_VANTAGE_API_KEY } from './stockApi.js';
 
-// Use local proxy to call Alpha Vantage Standard API
-// Configured in vite.config.js: /av-api -> https://www.alphavantage.co/query
-const API_BASE = '/av-api';
+// Direct API call (CORS is supported by Alpha Vantage)
+const API_BASE = 'https://www.alphavantage.co/query';
 
 // Default fallback rates (in case API fails)
 const DEFAULT_RATES = {
