@@ -118,6 +118,29 @@ function extractTag(xml, tagName) {
 }
 
 /**
+ * @brief 带退避重试的网络请求包装函数，自动恢复瞬时连接中断
+ * @param {string} url 目标请求 URL
+ * @param {RequestInit} [options={}] fetch 请求配置
+ * @param {number} [maxAttempts=3] 最大尝试次数
+ * @return {Promise<Response>} HTTP 响应对象
+ */
+async function fetchWithRetry(url, options = {}, maxAttempts = 3) {
+    let lastError = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+            return await fetch(url, options);
+        } catch (err) {
+            lastError = err;
+            if (attempt < maxAttempts) {
+                await new Promise(resolve => setTimeout(resolve, 1500 * attempt));
+            }
+        }
+    }
+    const detail = lastError?.cause?.code || lastError?.message || 'network error';
+    throw new Error(`网络请求失败 (${detail})`);
+}
+
+/**
  * @brief 通过 IBKR Flex Web Service 拉取最新 XML 报表（兼容 ndcdyn 与 gdcdyn 端点）
  * @param {string} token IBKR Flex Token
  * @param {string} queryId IBKR Flex Query ID
@@ -138,7 +161,7 @@ async function fetchIbkrXml(token, queryId) {
 
     for (const base of sendBases) {
         const url = `${base}?t=${encodeURIComponent(token)}&q=${encodeURIComponent(queryId)}&v=3`;
-        const resp = await fetch(url, { headers });
+        const resp = await fetchWithRetry(url, { headers });
         if (resp.ok) {
             sendXml = await resp.text();
             break;
@@ -163,7 +186,7 @@ async function fetchIbkrXml(token, queryId) {
 
     for (let attempt = 0; attempt < 5; attempt++) {
         await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 1500 : 2500));
-        const resp = await fetch(getUrl, { headers });
+        const resp = await fetchWithRetry(getUrl, { headers });
         if (!resp.ok) {
             throw new Error(`IBKR GetStatement HTTP ${resp.status}`);
         }
@@ -193,7 +216,7 @@ async function listFirestoreCollection(baseUrl, collectionName) {
 
     do {
         const url = `${baseUrl}/${collectionName}?pageSize=300${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-        const resp = await fetch(url);
+        const resp = await fetchWithRetry(url);
         if (!resp.ok) {
             throw new Error(`Firestore 读取 ${collectionName} 失败: HTTP ${resp.status}`);
         }
@@ -214,7 +237,7 @@ async function listFirestoreCollection(baseUrl, collectionName) {
 async function fetchRates() {
     const fallback = { USD: 7.25, HKD: 0.93, CNY: 1.0 };
     try {
-        const resp = await fetch('https://open.er-api.com/v6/latest/CNY');
+        const resp = await fetchWithRetry('https://open.er-api.com/v6/latest/CNY');
         if (!resp.ok) return fallback;
         const data = await resp.json();
         const usd = data?.rates?.USD;
@@ -260,7 +283,7 @@ export async function main() {
 
     const now = new Date();
     for (const item of diff.added) {
-        const resp = await fetch(`${baseUrl}/assets`, {
+        const resp = await fetchWithRetry(`${baseUrl}/assets`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -283,7 +306,7 @@ export async function main() {
             createdAt: existing.createdAt ? new Date(existing.createdAt) : now,
             updatedAt: now
         };
-        const resp = await fetch(`${baseUrl}/assets/${encodeURIComponent(existing.id)}`, {
+        const resp = await fetchWithRetry(`${baseUrl}/assets/${encodeURIComponent(existing.id)}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ fields: toFirestoreFields(merged) })
@@ -294,7 +317,7 @@ export async function main() {
     }
 
     for (const oldAsset of diff.removed) {
-        const resp = await fetch(`${baseUrl}/assets/${encodeURIComponent(oldAsset.id)}`, {
+        const resp = await fetchWithRetry(`${baseUrl}/assets/${encodeURIComponent(oldAsset.id)}`, {
             method: 'DELETE'
         });
         if (!resp.ok) {
@@ -311,14 +334,14 @@ export async function main() {
     const dateKey = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
 
     let netFlowCNY = 0;
-    const snapGetResp = await fetch(`${baseUrl}/asset_snapshots/${dateKey}`);
+    const snapGetResp = await fetchWithRetry(`${baseUrl}/asset_snapshots/${dateKey}`);
     if (snapGetResp.ok) {
         const existingSnap = fromFirestoreDoc(await snapGetResp.json());
         const existingFlow = Number(existingSnap.netFlowCNY);
         if (Number.isFinite(existingFlow)) netFlowCNY = existingFlow;
     }
 
-    const snapPatchResp = await fetch(`${baseUrl}/asset_snapshots/${dateKey}`, {
+    const snapPatchResp = await fetchWithRetry(`${baseUrl}/asset_snapshots/${dateKey}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

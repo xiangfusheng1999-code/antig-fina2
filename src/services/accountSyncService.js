@@ -496,6 +496,8 @@ export function computeAccountDiff(existingAssets = [], incomingItems = [], acco
     const updated = [];
     const unchanged = [];
     const matchedKeys = new Set();
+    const migratedIds = new Set();
+    const incomingKeys = new Set(mergedIncoming.map(buildAssetMatchKey));
 
     for (const incoming of mergedIncoming) {
         const key = buildAssetMatchKey(incoming);
@@ -515,7 +517,9 @@ export function computeAccountDiff(existingAssets = [], incomingItems = [], acco
             continue;
         }
 
-        if (!migratedFromDefault) {
+        if (migratedFromDefault) {
+            migratedIds.add(oldAsset.id);
+        } else {
             matchedKeys.add(key);
         }
         const qtyChanged = Math.abs((Number(oldAsset.quantity) || 0) - incoming.quantity) > 0.0001;
@@ -535,6 +539,20 @@ export function computeAccountDiff(existingAssets = [], incomingItems = [], acco
     }
 
     const removed = scopedExisting.filter(asset => !matchedKeys.has(buildAssetMatchKey(asset)));
+
+    // 美股持仓全部以 IBKR 为准：同步 IBKR 时一并清理“默认账户”中已清仓的旧美股记录
+    if (targetAccount === 'IBKR') {
+        for (const asset of existingAssets) {
+            if (
+                normalizeAccountName(asset.account) === DEFAULT_ACCOUNT
+                && asset.market === '美股'
+                && !migratedIds.has(asset.id)
+                && !incomingKeys.has(buildAssetMatchKey(asset))
+            ) {
+                removed.push(asset);
+            }
+        }
+    }
 
     return {
         account: targetAccount,
