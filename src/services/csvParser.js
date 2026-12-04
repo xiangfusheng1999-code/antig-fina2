@@ -9,23 +9,28 @@ import { assetService } from '../db/database.js';
 const COLUMN_MAPPING = {
     // Chinese column names
     '名称': 'name',
+    '代码': 'symbol',
+    '股票代码': 'symbol',
+    '证券代码': 'symbol',
     '市场': 'market',
     '类型': 'type',
     '数量': 'quantity',
     '价格': 'price',
+    '成本价': 'price',
+    '成本价格': 'price',
     '币种': 'currency',
-    '代码': 'symbol',
-    '股票代码': 'symbol',
-    '证券代码': 'symbol',
     // English column names
     'name': 'name',
+    'symbol': 'symbol',
+    'ticker': 'symbol',
     'market': 'market',
     'type': 'type',
     'quantity': 'quantity',
     'price': 'price',
-    'currency': 'currency',
-    'symbol': 'symbol',
-    'ticker': 'symbol'
+    'costprice': 'price',
+    'cost_price': 'price',
+    'cost': 'price',
+    'currency': 'currency'
 };
 
 // Market value mapping
@@ -61,8 +66,9 @@ const CURRENCY_MAPPING = {
  * Normalize column name
  */
 function normalizeColumnName(name) {
-    const normalized = name.toLowerCase().trim();
-    return COLUMN_MAPPING[normalized] || COLUMN_MAPPING[name] || null;
+    const cleaned = name.replace(/^\uFEFF/, '').trim();
+    const normalized = cleaned.toLowerCase();
+    return COLUMN_MAPPING[normalized] || COLUMN_MAPPING[cleaned] || null;
 }
 
 /**
@@ -184,16 +190,17 @@ export function parseCSV(file) {
                     }
 
                     // Normalize values
+                    const normalizedMarket = normalizeMarket(mappedRow.market);
                     const asset = {
                         name: mappedRow.name?.trim() || '',
-                        market: normalizeMarket(mappedRow.market),
+                        market: normalizedMarket,
                         type: mappedRow.type?.trim() || '股票',
                         quantity: parseFloat(mappedRow.quantity) || 0,
                         price: parseFloat(mappedRow.price) || 0,
                         currency: normalizeCurrency(mappedRow.currency),
                         symbol: normalizeSymbol(
                             mappedRow.symbol || extractSymbolFromName(mappedRow.name),
-                            normalizeMarket(mappedRow.market)
+                            normalizedMarket
                         )
                     };
 
@@ -241,47 +248,38 @@ export async function importFromCSV(file) {
     };
 }
 
-function escapeCSV(value) {
-    const text = value === null || value === undefined ? '' : String(value);
-    const escaped = text.replace(/"/g, '""');
-    return /[",\n]/.test(escaped) ? `"${escaped}"` : escaped;
-}
-
 /**
- * Generate CSV content from current assets
+ * Generate sample CSV content for download
  */
-export async function generateAssetsCSV() {
+export function generateSampleCSV() {
     const headers = ['名称', '代码', '市场', '类型', '数量', '价格', '币种'];
-    const assets = await assetService.getAll();
-    const rows = assets.map(asset => ([
-        asset.name || '',
-        asset.symbol || '',
-        asset.market || '',
-        asset.type || '',
-        asset.quantity ?? '',
-        asset.price ?? '',
-        asset.currency || ''
-    ]));
+    const samples = [
+        ['贵州茅台', '600519.SS', 'A股', '股票', '100', '1800.00', 'CNY'],
+        ['Apple Inc.', 'AAPL', '美股', '股票', '50', '175.50', 'USD'],
+        ['腾讯控股', '0700.HK', '港股', '股票', '200', '350.00', 'HKD'],
+        ['招商银行活期', '', '现金', '存款', '1', '50000.00', 'CNY'],
+        ['10年期国债', '', '国债', '债券', '1', '100000.00', 'CNY']
+    ];
 
     const csvContent = [
         headers.join(','),
-        ...rows.map(row => row.map(escapeCSV).join(','))
+        ...samples.map(row => row.join(','))
     ].join('\n');
 
     return csvContent;
 }
 
 /**
- * Download current assets as CSV file
+ * Download sample CSV file
  */
-export async function downloadAssetsCSV() {
-    const content = await generateAssetsCSV();
-    const blob = new Blob(['\ufeff' + content], { type: 'text/csv;charset=utf-8' });
+export function downloadSampleCSV() {
+    const content = generateSampleCSV();
+    const blob = new Blob(['\ufeff' + content], { type: 'text/csv;charset=utf-8' }); // BOM for Excel
     const url = URL.createObjectURL(blob);
 
     const link = document.createElement('a');
     link.href = url;
-    link.download = `assets_${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = 'sample_assets.csv';
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

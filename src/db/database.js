@@ -1,126 +1,73 @@
 /**
- * Firestore 数据层（多用户隔离）
+ * Database Layer - Firestore for shared cloud data
+ * Local cache (exchange rates, settings) uses IndexedDB via Dexie
  */
-import {
-  collection,
-  addDoc,
-  doc,
-  getDoc,
-  getDocs,
-  updateDoc,
-  setDoc,
-  deleteDoc,
-  writeBatch,
-  query,
-  orderBy
-} from 'firebase/firestore';
-import { auth, db } from '../services/firebase.js';
+import Dexie from 'dexie';
+import { firestoreAssetService } from '../services/firestoreSync.js';
 
-function requireUser() {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('请先登录后再操作数据');
-  }
-  return user;
-}
-
-function userCollection(path) {
-  const user = requireUser();
-  return collection(db, 'users', user.uid, path);
-}
-
-function stripId(asset) {
-  const { id, ...rest } = asset || {};
-  return rest;
-}
+// Local cache database (for exchange rates and settings only)
+const localDb = new Dexie('FinancialDashboardCache');
+localDb.version(1).stores({
+  exchangeRates: 'currency, rate, updatedAt',
+  settings: 'key, value'
+});
 
 /**
- * Asset CRUD Operations
+ * Asset CRUD Operations - 公共云端集合
  */
 export const assetService = {
+  /**
+   * Get all assets
+   */
   async getAll() {
-    const assetsRef = userCollection('assets');
-    const snapshot = await getDocs(query(assetsRef, orderBy('createdAt', 'desc')));
-    return snapshot.docs.map(docSnap => ({
-      id: docSnap.id,
-      ...docSnap.data()
-    }));
+    return await firestoreAssetService.getAll();
   },
 
+  /**
+   * Get asset by ID
+   */
   async getById(id) {
-    const docRef = doc(userCollection('assets'), id);
-    const docSnap = await getDoc(docRef);
-    if (!docSnap.exists()) return null;
-    return { id: docSnap.id, ...docSnap.data() };
+    return await firestoreAssetService.getById(id);
   },
 
+  /**
+   * Add new asset
+   */
   async add(asset) {
-    const now = new Date().toISOString();
-    const payload = {
-      ...stripId(asset),
-      quantity: parseFloat(asset.quantity) || 0,
-      price: parseFloat(asset.price) || 0,
-      createdAt: now,
-      updatedAt: now
-    };
-    const docRef = await addDoc(userCollection('assets'), payload);
-    return docRef.id;
+    return await firestoreAssetService.add(asset);
   },
 
+  /**
+   * Update existing asset
+   */
   async update(id, asset) {
-    const payload = {
-      ...stripId(asset),
-      quantity: parseFloat(asset.quantity) || 0,
-      price: parseFloat(asset.price) || 0,
-      updatedAt: new Date().toISOString()
-    };
-    const docRef = doc(userCollection('assets'), id);
-    return setDoc(docRef, payload, { merge: true });
+    return await firestoreAssetService.update(id, asset);
   },
 
+  /**
+   * Delete asset
+   */
   async delete(id) {
-    const docRef = doc(userCollection('assets'), id);
-    return deleteDoc(docRef);
+    return await firestoreAssetService.delete(id);
   },
 
+  /**
+   * Bulk add assets (for CSV import)
+   */
   async bulkAdd(assets) {
-    const now = new Date().toISOString();
-    const batch = writeBatch(db);
-    const assetsRef = userCollection('assets');
-
-    assets.forEach(asset => {
-      const docRef = doc(assetsRef);
-      const payload = {
-        ...stripId(asset),
-        quantity: parseFloat(asset.quantity) || 0,
-        price: parseFloat(asset.price) || 0,
-        createdAt: now,
-        updatedAt: now
-      };
-      batch.set(docRef, payload);
-    });
-
-    return batch.commit();
+    return await firestoreAssetService.bulkAdd(assets);
   },
 
+  /**
+   * Clear all assets
+   */
   async clearAll() {
-    const snapshot = await getDocs(userCollection('assets'));
-    if (snapshot.empty) return;
-    let batch = writeBatch(db);
-    let count = 0;
-
-    for (const docSnap of snapshot.docs) {
-      batch.delete(docSnap.ref);
-      count += 1;
-      if (count % 450 === 0) {
-        await batch.commit();
-        batch = writeBatch(db);
-      }
-    }
-
-    return batch.commit();
+    return await firestoreAssetService.clearAll();
   },
 
+  /**
+   * Get assets grouped by market
+   */
   async getGroupedByMarket() {
     const assets = await this.getAll();
     return assets.reduce((groups, asset) => {
@@ -131,6 +78,28 @@ export const assetService = {
       groups[market].push(asset);
       return groups;
     }, {});
+  },
+
+  /**
+   * 订阅实时更新
+   * @param {Function} callback - 当数据变化时调用
+   */
+  subscribe(callback) {
+    if (this._unsubscribe) {
+      this._unsubscribe();
+    }
+    this._unsubscribe = firestoreAssetService.subscribe(callback);
+    return this._unsubscribe;
+  },
+
+  /**
+   * 取消订阅
+   */
+  unsubscribe() {
+    if (this._unsubscribe) {
+      this._unsubscribe();
+      this._unsubscribe = null;
+    }
   }
 };
 
@@ -138,27 +107,34 @@ export const assetService = {
  * Exchange Rate Cache Operations
  */
 export const exchangeRateService = {
+  /**
+   * Get cached exchange rate
+   */
   async get(currency) {
-    const docRef = doc(userCollection('exchangeRates'), currency);
-    const docSnap = await getDoc(docRef);
-    if (!docSnap.exists()) return null;
-    return docSnap.data();
+    return await localDb.exchangeRates.get(currency);
   },
 
+  /**
+   * Get all cached rates
+   */
   async getAll() {
-    const snapshot = await getDocs(userCollection('exchangeRates'));
-    return snapshot.docs.map(docSnap => docSnap.data());
+    return await localDb.exchangeRates.toArray();
   },
 
+  /**
+   * Update exchange rate cache
+   */
   async set(currency, rate) {
-    const docRef = doc(userCollection('exchangeRates'), currency);
-    return setDoc(docRef, {
+    return await localDb.exchangeRates.put({
       currency,
       rate: parseFloat(rate),
       updatedAt: new Date().toISOString()
     });
   },
 
+  /**
+   * Check if cache is stale (older than 24 hours)
+   */
   async isStale(currency) {
     const cached = await this.get(currency);
     if (!cached) return true;
@@ -175,16 +151,13 @@ export const exchangeRateService = {
  */
 export const settingsService = {
   async get(key) {
-    const docRef = doc(userCollection('settings'), key);
-    const docSnap = await getDoc(docRef);
-    if (!docSnap.exists()) return null;
-    return docSnap.data()?.value;
+    const setting = await localDb.settings.get(key);
+    return setting?.value;
   },
 
   async set(key, value) {
-    const docRef = doc(userCollection('settings'), key);
-    return setDoc(docRef, { key, value });
+    return await localDb.settings.put({ key, value });
   }
 };
 
-export default db;
+export default localDb;

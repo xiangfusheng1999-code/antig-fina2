@@ -6,13 +6,9 @@ import { createNavbar } from './components/navbar.js';
 import { renderDashboard } from './pages/dashboard.js';
 import { renderAssets } from './pages/assets.js';
 import { renderSettings } from './pages/settings.js';
-import { renderAuthPage } from './components/authPage.js';
-import { onAuthChange, signOutUser } from './services/firebase.js';
 
 // Current page state
 let currentPage = 'dashboard';
-let currentUser = null;
-let navigationBound = false;
 
 /**
  * Initialize the application
@@ -20,36 +16,19 @@ let navigationBound = false;
 async function init() {
   const app = document.querySelector('#app');
 
-  onAuthChange(async (user) => {
-    currentUser = user;
-    if (!currentUser) {
-      app.innerHTML = '';
-      renderAuthPage(app);
-      return;
-    }
+  // Render initial layout
+  app.innerHTML = '';
+  app.appendChild(createNavbar(currentPage));
 
-    // Render initial layout
-    app.innerHTML = '';
-    const navbar = createNavbar(currentPage, currentUser);
-    app.appendChild(navbar);
+  const mainContent = document.createElement('main');
+  mainContent.id = 'main-content';
+  app.appendChild(mainContent);
 
-    const mainContent = document.createElement('main');
-    mainContent.id = 'main-content';
-    app.appendChild(mainContent);
+  // Setup navigation
+  setupNavigation();
 
-    // Setup navigation
-    if (!navigationBound) {
-      setupNavigation();
-      navigationBound = true;
-    }
-
-    navbar.querySelector('#logout-btn')?.addEventListener('click', async () => {
-      await signOutUser();
-    });
-
-    // Render initial page
-    await navigateTo(currentPage);
-  });
+  // Render initial page
+  await navigateTo(currentPage);
 }
 
 /**
@@ -81,7 +60,6 @@ function setupNavigation() {
  * Navigate to a page
  */
 async function navigateTo(page) {
-  if (!currentUser) return;
   currentPage = page;
 
   // Update navbar

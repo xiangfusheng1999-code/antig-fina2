@@ -4,14 +4,14 @@
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![Node](https://img.shields.io/badge/node-%3E%3D16.0.0-brightgreen.svg)
 
-一个基于 Web 的个人财务数据汇总工具，支持 A 股、美股、港股及无风险资产的统一管理与可视化展示。采用极简的 Apple 风格设计，数据存储在云端并支持离线缓存，多端同步使用。
+一个基于 Web 的个人财务数据汇总工具，支持 A 股、美股、港股及无风险资产的统一管理与可视化展示。采用极简的 Apple 风格设计，资产数据存储在云端公共数据库。
 
 ## 🌐 在线演示
 
 **体验地址**: [https://antig-fina2git-22242749-2e386.web.app](https://antig-fina2git-22242749-2e386.web.app)
 
 > [!NOTE]
-> 在线版本需要登录账号，数据与账号绑定，可跨设备同步。
+> 在线版本的数据存储在云端公共数据库，任何人都可查看和修改。建议定期导出备份数据。
 
 ## ✨ 主要功能
 
@@ -35,17 +35,17 @@
   - 集成实时股票行情 API（Alpha Vantage / FMP）。
   - 自动获取 USD/CNY 和 HKD/CNY 汇率，统一以人民币计价。
 
-- **账号隔离与同步**：
-  - 数据与账号绑定，支持多端同步与离线缓存。
-  - 每个用户的数据独立隔离，默认互不可见。
+- **公共数据**：
+  - 资产数据存储在云端公共数据库，所有访问者共享同一份数据。
+  - 无需登录即可使用。
 
 ## 🛠️ 技术栈
 
 - **核心框架**：Vanilla JavaScript (ES Modules)
 - **构建工具**：Vite
 - **样式设计**：原生 CSS Variables (Apple-style Design System)
-- **数据存储**：Firebase Firestore（含离线缓存）
-- **用户认证**：Firebase Auth（邮箱/密码 + Google 登录）
+- **数据存储**：Firebase Firestore（公共数据库）
+- **本地缓存**：Dexie.js（汇率/设置缓存）
 - **图表展示**：Chart.js
 - **数据处理**：Papaparse (CSV 解析)
 
@@ -148,7 +148,7 @@ const ALPHA_VANTAGE_API_KEY = '您的_AV_KEY';
 
 ## 🔐 Firebase 配置
 
-本项目使用 Firebase Auth + Firestore，需要在本地配置环境变量：
+本项目使用 Firebase Firestore（公开读写），需要在本地配置环境变量：
 
 1. 在项目根目录创建 `.env`，填入你的 Firebase Web 配置：
 
@@ -161,32 +161,30 @@ VITE_FIREBASE_MESSAGING_SENDER_ID=你的_messagingSenderId
 VITE_FIREBASE_APP_ID=你的_appId
 ```
 
-2. 在 Firebase 控制台启用登录方式：
-   - 邮箱/密码
-   - Google 登录
-
-3. Firestore 安全规则（多用户隔离示例）：
+2. Firestore 安全规则（公共读写）：
 
 ```txt
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /users/{userId}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+    match /{document=**} {
+      allow read, write: if true;
     }
   }
 }
 ```
 
+---
+
 ## 💡 常见问题（FAQ）
 
 ### Q1: 数据存储在哪里？
-数据存储在 Firebase Firestore 中，并与用户账号绑定。支持多端同步与离线缓存。
+资产数据存储在云端公共数据库，所有访问者共享同一份数据。
 
 ### Q2: 数据会丢失吗？
-只要账号正常可用，数据会持久保存。建议：
+数据由云端保存，但任何人都可访问和修改。建议：
 - 定期使用"设置"页面的导出功能备份数据
-- 避免账号被误删或权限变更
+- 避免误操作造成数据丢失
 
 ### Q3: 如何配置 API 密钥？
 编辑 `src/services/stockApi.js` 文件：
@@ -215,10 +213,10 @@ const ALPHA_VANTAGE_API_KEY = '您的_AV_KEY';
 在"设置"页面可以下载标准模板。基本格式：
 
 ```csv
-名称,代码,市场,类型,数量,价格,币种
-贵州茅台,600519.SS,A股,股票,100,1800,CNY
-苹果公司,AAPL,美股,股票,50,150,USD
-腾讯控股,0700.HK,港股,股票,200,400,HKD
+symbol,name,market,quantity,costPrice
+600519.SS,贵州茅台,A股,100,1800
+AAPL,苹果公司,美股,50,150
+0700.HK,腾讯控股,港股,200,400
 ```
 
 ### Q6: 如何将项目上传到 GitHub？
@@ -238,15 +236,15 @@ antig-fina2/
 │   ├── main.js            # 应用入口
 │   ├── components/        # UI 组件
 │   │   ├── navbar.js     # 导航栏
-│   │   ├── authPage.js   # 登录/注册
 │   │   ├── assetForm.js  # 资产表单
 │   │   └── ...
 │   ├── services/         # 业务逻辑
 │   │   ├── firebase.js  # Firebase 初始化
+│   │   ├── firestoreSync.js # Firestore 同步
 │   │   ├── stockApi.js  # 股票 API
 │   │   └── csvParser.js # CSV 解析
 │   ├── db/               # 数据层
-│   │   └── database.js  # Firestore 封装
+│   │   └── database.js  # Firestore/缓存封装
 │   └── styles/          # 样式文件
 ├── public/              # 静态资源
 ├── start.bat           # Windows 启动脚本

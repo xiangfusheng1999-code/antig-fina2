@@ -1,8 +1,7 @@
 /**
- * Firebase 初始化与通用封装
+ * Firebase 初始化与通用封装（无登录）
  */
 import { initializeApp } from 'firebase/app';
-import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from 'firebase/auth';
 import { getFirestore, enableIndexedDbPersistence } from 'firebase/firestore';
 
 const firebaseConfig = {
@@ -27,30 +26,7 @@ function ensureConfig() {
 ensureConfig();
 
 const app = initializeApp(firebaseConfig);
-export const auth = getAuth(app);
 export const db = getFirestore(app);
 
 // 离线缓存：启用失败时不阻塞应用
 enableIndexedDbPersistence(db).catch(() => {});
-
-export function onAuthChange(callback) {
-  return onAuthStateChanged(auth, callback);
-}
-
-export async function signInWithEmail(email, password) {
-  return signInWithEmailAndPassword(auth, email, password);
-}
-
-export async function signUpWithEmail(email, password) {
-  return createUserWithEmailAndPassword(auth, email, password);
-}
-
-export async function signInWithGoogle() {
-  const provider = new GoogleAuthProvider();
-  return signInWithPopup(auth, provider);
-}
-
-export async function signOutUser() {
-  return signOut(auth);
-}
-

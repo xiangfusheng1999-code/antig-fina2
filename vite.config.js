@@ -1,6 +1,9 @@
 import { defineConfig } from 'vite';
+import { sinaApiPlugin } from './src/server/sinaApiPlugin.js';
+import { tencentApiPlugin } from './src/server/tencentApiPlugin.js';
 
 export default defineConfig({
+    plugins: [sinaApiPlugin(), tencentApiPlugin()],
     server: {
         proxy: {
             '/mcp-proxy': {

@@ -36,10 +36,8 @@ export async function renderDashboard(container) {
 
     const contentContainer = container.querySelector('#dashboard-content');
 
-    try {
-        const assets = await assetService.getAll();
-
-        if (assets.length === 0) {
+    const renderWithAssets = async (assets) => {
+        if (!assets || assets.length === 0) {
             contentContainer.innerHTML = `
         <div class="empty-state">
           <div class="empty-state-icon">${icons.chart}</div>
@@ -171,8 +169,9 @@ export async function renderDashboard(container) {
             top10Assets
         );
         contentContainer.querySelector('#asset-legend').innerHTML = createChartLegend(top10Assets);
+    };
 
-    } catch (error) {
+    const renderError = (error) => {
         console.error('Failed to render dashboard:', error);
         contentContainer.innerHTML = `
       <div class="alert alert-danger">
@@ -180,7 +179,18 @@ export async function renderDashboard(container) {
         <div>加载数据失败: ${error.message}</div>
       </div>
     `;
+    };
+
+    try {
+        const assets = await assetService.getAll();
+        await renderWithAssets(assets);
+    } catch (error) {
+        renderError(error);
     }
+
+    assetService.subscribe((assets) => {
+        renderWithAssets(assets).catch(renderError);
+    });
 }
 
 /**

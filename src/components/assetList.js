@@ -5,12 +5,13 @@ import { assetService } from '../db/database.js';
 import { formatCurrency, convertToCNY } from '../services/exchangeRate.js';
 import { icons, getMarketBadgeClass } from './navbar.js';
 import { showEditAssetModal } from './assetForm.js';
+import { requireUnlock } from './unlockDialog.js';
 
 /**
  * Create asset list component
  */
-export async function createAssetList(container, onUpdate) {
-  const assets = await assetService.getAll();
+export async function createAssetList(container, onUpdate, assetsOverride = null) {
+  const assets = assetsOverride || await assetService.getAll();
 
   if (assets.length === 0) {
     container.innerHTML = `
@@ -119,11 +120,13 @@ export async function createAssetList(container, onUpdate) {
     btn.addEventListener('click', async (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const id = parseInt(btn.dataset.id);
-      const asset = await assetService.getById(id);
-      if (asset) {
-        showEditAssetModal(asset, onUpdate);
-      }
+      requireUnlock(async () => {
+        const id = btn.dataset.id;
+        const asset = await assetService.getById(id);
+        if (asset) {
+          showEditAssetModal(asset, onUpdate);
+        }
+      });
     });
   });
 
@@ -132,19 +135,21 @@ export async function createAssetList(container, onUpdate) {
     btn.addEventListener('click', async (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const id = parseInt(btn.dataset.id);
-      console.log('Delete button clicked, id:', id);
+      requireUnlock(() => {
+        const id = btn.dataset.id;
+        console.log('Delete button clicked, id:', id);
 
-      // 使用自定义确认对话框
-      showDeleteConfirmModal(async () => {
-        try {
-          await assetService.delete(id);
-          console.log('Asset deleted successfully');
-          if (onUpdate) onUpdate();
-        } catch (error) {
-          console.error('Delete failed:', error);
-          alert('删除失败: ' + error.message);
-        }
+        // 使用自定义确认对话框
+        showDeleteConfirmModal(async () => {
+          try {
+            await assetService.delete(id);
+            console.log('Asset deleted successfully');
+            if (onUpdate) onUpdate();
+          } catch (error) {
+            console.error('Delete failed:', error);
+            alert('删除失败: ' + error.message);
+          }
+        });
       });
     });
   });
