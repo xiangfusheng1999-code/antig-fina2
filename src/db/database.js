@@ -1,89 +1,68 @@
 /**
- * IndexedDB Database Layer using Dexie.js
+ * Database Layer - Firestore for shared cloud data
+ * Local cache (exchange rates, settings) uses IndexedDB via Dexie
  */
 import Dexie from 'dexie';
+import { firestoreAssetService } from '../services/firestoreSync.js';
 
-// Create database instance
-const db = new Dexie('FinancialDashboard');
-
-// Define schema
-db.version(1).stores({
-  assets: '++id, name, market, type, quantity, price, currency, createdAt, updatedAt',
+// Local cache database (for exchange rates and settings only)
+const localDb = new Dexie('FinancialDashboardCache');
+localDb.version(1).stores({
   exchangeRates: 'currency, rate, updatedAt',
   settings: 'key, value'
 });
 
 /**
- * Asset CRUD Operations
+ * Asset CRUD Operations - 公共云端集合
  */
 export const assetService = {
   /**
    * Get all assets
    */
   async getAll() {
-    return await db.assets.toArray();
+    return await firestoreAssetService.getAll();
   },
 
   /**
    * Get asset by ID
    */
   async getById(id) {
-    return await db.assets.get(id);
+    return await firestoreAssetService.getById(id);
   },
 
   /**
    * Add new asset
    */
   async add(asset) {
-    const now = new Date().toISOString();
-    return await db.assets.add({
-      ...asset,
-      quantity: parseFloat(asset.quantity) || 0,
-      price: parseFloat(asset.price) || 0,
-      createdAt: now,
-      updatedAt: now
-    });
+    return await firestoreAssetService.add(asset);
   },
 
   /**
    * Update existing asset
    */
   async update(id, asset) {
-    return await db.assets.update(id, {
-      ...asset,
-      quantity: parseFloat(asset.quantity) || 0,
-      price: parseFloat(asset.price) || 0,
-      updatedAt: new Date().toISOString()
-    });
+    return await firestoreAssetService.update(id, asset);
   },
 
   /**
    * Delete asset
    */
   async delete(id) {
-    return await db.assets.delete(id);
+    return await firestoreAssetService.delete(id);
   },
 
   /**
    * Bulk add assets (for CSV import)
    */
   async bulkAdd(assets) {
-    const now = new Date().toISOString();
-    const formattedAssets = assets.map(asset => ({
-      ...asset,
-      quantity: parseFloat(asset.quantity) || 0,
-      price: parseFloat(asset.price) || 0,
-      createdAt: now,
-      updatedAt: now
-    }));
-    return await db.assets.bulkAdd(formattedAssets);
+    return await firestoreAssetService.bulkAdd(assets);
   },
 
   /**
    * Clear all assets
    */
   async clearAll() {
-    return await db.assets.clear();
+    return await firestoreAssetService.clearAll();
   },
 
   /**
@@ -99,6 +78,28 @@ export const assetService = {
       groups[market].push(asset);
       return groups;
     }, {});
+  },
+
+  /**
+   * 订阅实时更新
+   * @param {Function} callback - 当数据变化时调用
+   */
+  subscribe(callback) {
+    if (this._unsubscribe) {
+      this._unsubscribe();
+    }
+    this._unsubscribe = firestoreAssetService.subscribe(callback);
+    return this._unsubscribe;
+  },
+
+  /**
+   * 取消订阅
+   */
+  unsubscribe() {
+    if (this._unsubscribe) {
+      this._unsubscribe();
+      this._unsubscribe = null;
+    }
   }
 };
 
@@ -110,21 +111,21 @@ export const exchangeRateService = {
    * Get cached exchange rate
    */
   async get(currency) {
-    return await db.exchangeRates.get(currency);
+    return await localDb.exchangeRates.get(currency);
   },
 
   /**
    * Get all cached rates
    */
   async getAll() {
-    return await db.exchangeRates.toArray();
+    return await localDb.exchangeRates.toArray();
   },
 
   /**
    * Update exchange rate cache
    */
   async set(currency, rate) {
-    return await db.exchangeRates.put({
+    return await localDb.exchangeRates.put({
       currency,
       rate: parseFloat(rate),
       updatedAt: new Date().toISOString()
@@ -137,7 +138,7 @@ export const exchangeRateService = {
   async isStale(currency) {
     const cached = await this.get(currency);
     if (!cached) return true;
-    
+
     const lastUpdate = new Date(cached.updatedAt);
     const now = new Date();
     const hoursDiff = (now - lastUpdate) / (1000 * 60 * 60);
@@ -150,13 +151,13 @@ export const exchangeRateService = {
  */
 export const settingsService = {
   async get(key) {
-    const setting = await db.settings.get(key);
+    const setting = await localDb.settings.get(key);
     return setting?.value;
   },
 
   async set(key, value) {
-    return await db.settings.put({ key, value });
+    return await localDb.settings.put({ key, value });
   }
 };
 
-export default db;
+export default localDb;

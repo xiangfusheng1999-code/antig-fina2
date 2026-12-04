@@ -1,14 +1,24 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>财务汇总 Dashboard</title>
+    <title>财务汇总 · Private Wealth Dashboard</title>
     <meta name="description" content="个人跨市场财务汇总Dashboard - 汇总A股、美股、港股及无风险资产数据" />
+    <script>
+      (function () {
+        try {
+          var savedTheme = localStorage.getItem('fina-theme');
+          document.documentElement.dataset.theme = savedTheme === 'light' ? 'light' : 'dark';
+        } catch (e) {
+          document.documentElement.dataset.theme = 'dark';
+        }
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet">
   </head>
   <body>
     <div id="app"></div>

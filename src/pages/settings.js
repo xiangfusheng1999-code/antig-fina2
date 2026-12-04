@@ -5,7 +5,8 @@ import { assetService, exchangeRateService } from '../db/database.js';
 import { refreshExchangeRates, getExchangeRates, formatCurrency } from '../services/exchangeRate.js';
 import { downloadSampleCSV } from '../services/csvParser.js';
 import { icons } from '../components/navbar.js';
-import { ALPHA_VANTAGE_API_KEY } from '../services/stockApi.js';
+import { requireUnlock } from '../components/unlockDialog.js';
+import { snapshotService } from '../services/snapshotService.js';
 
 /**
  * Export all assets to JSON file
@@ -14,12 +15,14 @@ async function exportData() {
   try {
     const assets = await assetService.getAll();
     const rates = await exchangeRateService.getAll();
+    const snapshots = await snapshotService.getAll();
 
     const exportData = {
-      version: '1.0',
+      version: '1.1',
       exportedAt: new Date().toISOString(),
       assets: assets,
-      exchangeRates: rates
+      exchangeRates: rates,
+      snapshots: snapshots
     };
 
     const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
@@ -70,6 +73,11 @@ async function importData(file) {
           }
         }
 
+        // 兼容恢复历史资产快照
+        if (data.snapshots && Array.isArray(data.snapshots) && data.snapshots.length > 0) {
+          await snapshotService.bulkImport(data.snapshots);
+        }
+
         resolve({ success: true, imported });
       } catch (error) {
         reject(error);
@@ -109,30 +117,32 @@ export async function renderSettings(container, options = {}) {
     <div class="page">
       <div class="container">
         <div class="page-header">
-          <h1 class="page-title">设置</h1>
-          <p class="page-subtitle">管理应用设置和数据</p>
+          <h1 class="page-title">系统设置</h1>
+          <p class="page-subtitle">管理汇率基准、数据备份恢复与系统说明</p>
         </div>
         
-        <div class="grid gap-6" style="max-width: 600px;">
+        <div class="settings-grid">
           <!-- Exchange Rates -->
           <div class="card">
             <div class="card-header">
-              <h3 class="card-title">汇率设置</h3>
+              <div>
+                <h3 class="card-title">实时汇率</h3>
+                <p class="card-subtitle">用于折算多币种资产为人民币</p>
+              </div>
+              <span class="badge badge-primary">OpenER API</span>
             </div>
             <div class="flex flex-col gap-4">
-              <div class="flex justify-between items-center">
-                <div>
-                  <div class="font-medium">USD (美元)</div>
-                  <div class="text-sm text-secondary">1 USD = ${rates.USD?.toFixed(4) || '-'} CNY</div>
+              <div class="rate-cards">
+                <div class="rate-box">
+                  <span class="rate-code">1 USD 兑 CNY</span>
+                  <span class="rate-value">¥${rates.USD?.toFixed(4) || '-'}</span>
+                </div>
+                <div class="rate-box">
+                  <span class="rate-code">1 HKD 兑 CNY</span>
+                  <span class="rate-value">¥${rates.HKD?.toFixed(4) || '-'}</span>
                 </div>
               </div>
-              <div class="flex justify-between items-center">
-                <div>
-                  <div class="font-medium">HKD (港币)</div>
-                  <div class="text-sm text-secondary">1 HKD = ${rates.HKD?.toFixed(4) || '-'} CNY</div>
-                </div>
-              </div>
-              <div class="text-sm text-secondary">
+              <div class="text-xs text-secondary">
                 上次更新: ${lastUpdate}
               </div>
               
@@ -148,57 +158,56 @@ export async function renderSettings(container, options = {}) {
               </div>
 
               <!-- Collapsible MCP Console -->
-              <div id="mcp-debug-area" class="${mcpExpanded ? '' : 'hidden'}" style="border-top: 1px solid var(--color-border); padding-top: 1rem; margin-top: 0.5rem;">
+              <div id="mcp-debug-area" class="${mcpExpanded ? '' : 'hidden'}" style="border-top: 1px solid var(--color-border); padding-top: 1rem; margin-top: 0.25rem;">
                 <div class="flex justify-between items-center mb-2">
                     <span class="text-sm font-medium">MCP 实时调试终端</span>
-                    <div class="flex items-center gap-2">
-                      <button class="btn btn-sm btn-primary" id="run-mcp-test" style="font-size: 12px; padding: 4px 8px;">
-                          开始测试
-                      </button>
-                    </div>
+                    <button class="btn btn-sm btn-primary" id="run-mcp-test">
+                        开始测试
+                    </button>
                 </div>
-                <div class="bg-black rounded p-3" id="mcp-console" style="background-color: #000; font-family: monospace; font-size: 12px; height: 250px; overflow-y: auto;">
-                    <div class="text-secondary mb-2" style="border-bottom: 1px solid #333; padding-bottom: 4px;">> 等待指令... (自动代理模式)</div>
+                <div class="mcp-console" id="mcp-console">
+                    <div class="text-secondary mb-2" style="border-bottom: 1px solid var(--color-border); padding-bottom: 4px;">> 等待指令... (自动代理模式)</div>
                     <div id="mcp-logs" class="flex flex-col gap-1"></div>
                 </div>
                 <div class="text-xs text-secondary mt-2">
-                    * 请求通过 Vite 开发服务器代理转发至 mcp.alphavantage.co。
+                    * 请求通过 Vite 开发服务器代理转发至 mcp.alphavantage.co（需配置环境变量 Key）。
                 </div>
               </div>
-
             </div>
           </div>
           
           <!-- Data Backup -->
           <div class="card">
             <div class="card-header">
-              <h3 class="card-title">数据备份</h3>
+              <div>
+                <h3 class="card-title">数据备份与恢复</h3>
+                <p class="card-subtitle">导出或恢复全部持仓、汇率与历史快照</p>
+              </div>
+              <span class="badge badge-success font-mono">${assets.length} 项资产</span>
             </div>
             <div class="flex flex-col gap-4">
-              <div class="alert alert-warning" style="margin: 0;">
-                <span class="alert-icon">${iconsLocal.warning}</span>
-                <div>建议定期备份数据，防止浏览器清除本地存储导致数据丢失</div>
+              <div class="alert alert-primary">
+                <span class="alert-icon">${iconsLocal.activity}</span>
+                <div>备份文件将完整包含当前持仓及历史收益快照，方便迁移或回滚。</div>
               </div>
               
               <div>
-                <div class="font-medium mb-2">导出数据备份</div>
-                <p class="text-sm text-secondary mb-3">将所有资产数据导出为 JSON 文件（当前共 ${assets.length} 项资产）</p>
+                <div class="font-medium text-sm mb-2">导出 JSON 备份</div>
                 <button class="btn btn-primary" id="export-data" ${assets.length === 0 ? 'disabled' : ''}>
                   ${iconsLocal.download}
-                  导出备份
+                  导出完整备份
                 </button>
               </div>
               
               <hr style="border: none; border-top: 1px solid var(--color-border);">
               
               <div>
-                <div class="font-medium mb-2">恢复数据备份</div>
-                <p class="text-sm text-secondary mb-3">从之前导出的 JSON 备份文件恢复数据</p>
-                <div class="file-input-wrapper">
+                <div class="font-medium text-sm mb-2">从备份文件恢复</div>
+                <div class="file-input-wrapper" style="width: 100%;">
                   <input type="file" class="file-input" id="import-backup" accept=".json">
                   <label class="file-input-label" for="import-backup">
                     ${iconsLocal.upload}
-                    选择备份文件
+                    点击或拖拽 JSON 备份文件
                   </label>
                 </div>
               </div>
@@ -208,13 +217,18 @@ export async function renderSettings(container, options = {}) {
           <!-- Data Management -->
           <div class="card">
             <div class="card-header">
-              <h3 class="card-title">数据管理</h3>
+              <div>
+                <h3 class="card-title">数据工具与清理</h3>
+                <p class="card-subtitle">模板下载与危险操作区</p>
+              </div>
             </div>
             <div class="flex flex-col gap-4">
-              <div>
-                <div class="font-medium mb-2">下载 CSV 示例文件</div>
-                <p class="text-sm text-secondary mb-3">获取导入模板，了解正确的 CSV 格式</p>
-                <button class="btn btn-secondary" id="download-sample">
+              <div class="flex justify-between items-center gap-3">
+                <div>
+                  <div class="font-medium text-sm">CSV 导入模板</div>
+                  <p class="text-xs text-secondary">获取标准列格式，快速批量导入持仓</p>
+                </div>
+                <button class="btn btn-secondary btn-sm" id="download-sample">
                   ${iconsLocal.download}
                   下载示例
                 </button>
@@ -222,10 +236,12 @@ export async function renderSettings(container, options = {}) {
               
               <hr style="border: none; border-top: 1px solid var(--color-border);">
               
-              <div>
-                <div class="font-medium mb-2 text-danger">清空所有数据</div>
-                <p class="text-sm text-secondary mb-3">删除所有资产记录，此操作不可恢复</p>
-                <button class="btn btn-danger" id="clear-data">
+              <div class="flex justify-between items-center gap-3">
+                <div>
+                  <div class="font-medium text-sm text-danger">清空云端持仓数据</div>
+                  <p class="text-xs text-secondary">永久删除所有资产记录，不可恢复</p>
+                </div>
+                <button class="btn btn-danger btn-sm" id="clear-data">
                   ${iconsLocal.trash}
                   清空数据
                 </button>
@@ -236,12 +252,16 @@ export async function renderSettings(container, options = {}) {
           <!-- About -->
           <div class="card">
             <div class="card-header">
-              <h3 class="card-title">关于</h3>
+              <div>
+                <h3 class="card-title">关于系统</h3>
+                <p class="card-subtitle">Private Wealth Dashboard v2.0</p>
+              </div>
+              <span class="badge badge-bond">云端同步</span>
             </div>
             <div class="flex flex-col gap-2 text-sm text-secondary">
-              <p><strong>个人跨市场财务汇总 Dashboard</strong></p>
-              <p>版本: 1.0.0</p>
-              <p>所有数据存储在浏览器本地 (IndexedDB)，不会上传到任何服务器。</p>
+              <p><strong style="color: var(--color-text-primary);">个人跨市场财务汇总 Dashboard</strong></p>
+              <p>数据源：腾讯 Smartbox/Gtimg 主源 + 新浪财经兜底（A股 / 港股 / 美股），OpenER 实时汇率。</p>
+              <p>存储与自动化：Firestore 云端同步 + 每日 06:30（北京时间）云端自动快照 + 页面打开自动刷新。</p>
             </div>
           </div>
         </div>
@@ -298,7 +318,13 @@ export async function renderSettings(container, options = {}) {
       const baseUrl = '/mcp-proxy';
 
       log(`开始 MCP 连接测试 (Vite Proxy)...`, '#9cdcfe');
-      const MCP_URL = `${baseUrl}?apikey=${ALPHA_VANTAGE_API_KEY}`;
+      /** @brief 从环境变量读取可选的 Alpha Vantage Key，未配置时提示已切换免费数据源 */
+      const apiKey = import.meta.env.VITE_ALPHA_VANTAGE_API_KEY || '';
+      if (!apiKey) {
+        log('⚠️ 未配置 VITE_ALPHA_VANTAGE_API_KEY（项目已切换为免费腾讯/新浪与 OpenER 数据源，不再内置 Alpha Vantage Key）。', '#dcdcaa');
+        return;
+      }
+      const MCP_URL = `${baseUrl}?apikey=${encodeURIComponent(apiKey)}`;
 
       // 1. Initialize
       log(`\n> POST /initialize`, '#ce9178');
@@ -448,18 +474,22 @@ export async function renderSettings(container, options = {}) {
 
   // Clear data button
   container.querySelector('#clear-data')?.addEventListener('click', async () => {
-    if (confirm('确定要清空所有资产数据吗？此操作不可恢复！')) {
-      if (confirm('再次确认：这将删除所有资产记录，确定继续吗？')) {
-        try {
-          await assetService.clearAll();
-          alert('数据已清空');
-          // Navigate to dashboard
-          window.dispatchEvent(new CustomEvent('navigate', { detail: 'dashboard' }));
-        } catch (error) {
-          console.error('Failed to clear data:', error);
-          alert('清空数据失败');
+    requireUnlock(() => {
+      if (confirm('确定要清空所有资产数据吗？此操作不可恢复！')) {
+        if (confirm('再次确认：这将删除所有资产记录，确定继续吗？')) {
+          (async () => {
+            try {
+              await assetService.clearAll();
+              alert('数据已清空');
+              // Navigate to dashboard
+              window.dispatchEvent(new CustomEvent('navigate', { detail: 'dashboard' }));
+            } catch (error) {
+              console.error('Failed to clear data:', error);
+              alert('清空数据失败');
+            }
+          })();
         }
       }
-    }
+    });
   });
 }

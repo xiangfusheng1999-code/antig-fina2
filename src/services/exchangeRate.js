@@ -1,13 +1,12 @@
 /**
- * Exchange Rate API Service
- * Uses Alpha Vantage API via local proxy (to avoid CORS)
+ * @file exchangeRate.js
+ * @brief 汇率服务模块
+ * @details 统一使用公开免 Key 的 Open Exchange Rates API 获取实时汇率，并结合本地数据库缓存与默认值兜底
  */
 import { exchangeRateService } from '../db/database.js';
-import { ALPHA_VANTAGE_API_KEY } from './stockApi.js';
 
-// Use local proxy to call Alpha Vantage Standard API
-// Configured in vite.config.js: /av-api -> https://www.alphavantage.co/query
-const API_BASE = '/av-api';
+/** @brief 公开汇率接口地址（以 CNY 为基准货币） */
+const ER_API_BASE = 'https://open.er-api.com/v6/latest/CNY';
 
 // Default fallback rates (in case API fails)
 const DEFAULT_RATES = {
@@ -17,75 +16,46 @@ const DEFAULT_RATES = {
 };
 
 /**
- * Fetch a single currency pair rate
- * @param {string} fromCurrency 
- * @param {string} toCurrency 
+ * @brief 从 Open Exchange Rates API 获取最新汇率
+ * @return {Promise<Object|null>} 包含 USD、HKD、CNY 兑人民币汇率的对象，失败时返回 null
  */
-async function fetchRate(fromCurrency, toCurrency) {
+async function fetchRatesFromOpenERAPI() {
     try {
-        const response = await fetch(
-            `${API_BASE}?function=CURRENCY_EXCHANGE_RATE&from_currency=${fromCurrency}&to_currency=${toCurrency}&apikey=${ALPHA_VANTAGE_API_KEY}`
-        );
+        const response = await fetch(ER_API_BASE);
 
         if (!response.ok) {
             throw new Error(`API error: ${response.status}`);
         }
 
         const data = await response.json();
-
-        // Check for error/limit message
-        if (data['Error Message'] || data['Note']) {
-            console.warn(`Alpha Vantage API warning for ${fromCurrency}:`, data['Error Message'] || data['Note']);
+        if (!data || data.result !== 'success' || !data.rates) {
             return null;
         }
 
-        const rateData = data['Realtime Currency Exchange Rate'];
-        if (!rateData || !rateData['5. Exchange Rate']) {
+        const usdPerCny = data.rates.USD;
+        const hkdPerCny = data.rates.HKD;
+
+        if (!usdPerCny || !hkdPerCny) {
             return null;
         }
 
-        return parseFloat(rateData['5. Exchange Rate']);
+        return {
+            USD: 1 / usdPerCny,
+            HKD: 1 / hkdPerCny,
+            CNY: 1.0
+        };
     } catch (error) {
-        console.error(`Error fetching rate ${fromCurrency}->${toCurrency}:`, error);
+        console.error('Error fetching rates from OpenER:', error);
         return null;
     }
 }
 
 /**
- * Fetch exchange rates from API
+ * @brief 统一获取实时汇率（本地开发与生产环境均使用 OpenER API）
+ * @return {Promise<Object|null>} 最新汇率对象或 null
  */
 async function fetchRatesFromAPI() {
-    // We need to fetch USD->CNY and HKD->CNY separately
-    // Alpha Vantage has a rate limit (5 calls/min for free key usually), so we should be careful.
-    // But since this is a user-triggered refresh or occasional background, it might be fine.
-
-    // Parallelize? Maybe better serial to avoid hitting burst limit if strict?
-    // Let's try parallel first.
-    const [usdRate, hkdRate] = await Promise.all([
-        fetchRate('USD', 'CNY'),
-        fetchRate('HKD', 'CNY')
-    ]);
-
-    if (usdRate && hkdRate) {
-        return {
-            USD: usdRate,
-            HKD: hkdRate,
-            CNY: 1.0
-        };
-    }
-
-    // Partial success? 
-    // If one fails, maybe return mixed or fail vs defaults.
-    // Let's return mixed if possible, fallback to defaults for missing.
-    if (usdRate || hkdRate) {
-        return {
-            USD: usdRate || DEFAULT_RATES.USD,
-            HKD: hkdRate || DEFAULT_RATES.HKD,
-            CNY: 1.0
-        };
-    }
-
-    return null;
+    return await fetchRatesFromOpenERAPI();
 }
 
 /**
@@ -184,7 +154,9 @@ export function formatCurrency(amount, currency = 'CNY') {
 }
 
 /**
- * Force refresh exchange rates from API
+ * @brief 强制刷新实时汇率并更新本地缓存
+ * @return {Promise<Object>} 最新汇率对象
+ * @throws {Error} 当 OpenER API 请求失败时抛出异常
  */
 export async function refreshExchangeRates() {
     const freshRates = await fetchRatesFromAPI();
@@ -195,6 +167,6 @@ export async function refreshExchangeRates() {
         }
         return freshRates;
     } else {
-        throw new Error('Could not fetch rates from Alpha Vantage');
+        throw new Error('Could not fetch exchange rates from OpenER API');
     }
 }

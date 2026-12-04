@@ -1,26 +1,43 @@
 /**
- * CSV Parser Service
- * Uses PapaParse for CSV parsing
+ * @file csvParser.js
+ * @brief CSV 解析与导出服务
+ * @details 使用 PapaParse 解析持仓 CSV，支持所属账户（account）字段映射
  */
 import Papa from 'papaparse';
 import { assetService } from '../db/database.js';
+import { normalizeAccountName } from './accountSyncService.js';
 
 // Expected CSV columns mapping
 const COLUMN_MAPPING = {
     // Chinese column names
     '名称': 'name',
+    '代码': 'symbol',
+    '股票代码': 'symbol',
+    '证券代码': 'symbol',
     '市场': 'market',
     '类型': 'type',
     '数量': 'quantity',
     '价格': 'price',
+    '成本价': 'price',
+    '成本价格': 'price',
     '币种': 'currency',
+    '账户': 'account',
+    '所属账户': 'account',
+    '平台': 'account',
     // English column names
     'name': 'name',
+    'symbol': 'symbol',
+    'ticker': 'symbol',
     'market': 'market',
     'type': 'type',
     'quantity': 'quantity',
     'price': 'price',
-    'currency': 'currency'
+    'costprice': 'price',
+    'cost_price': 'price',
+    'cost': 'price',
+    'currency': 'currency',
+    'account': 'account',
+    'broker': 'account'
 };
 
 // Market value mapping
@@ -52,35 +69,65 @@ const CURRENCY_MAPPING = {
     '港币': 'HKD'
 };
 
-/**
- * Normalize column name
- */
 function normalizeColumnName(name) {
-    const normalized = name.toLowerCase().trim();
-    return COLUMN_MAPPING[normalized] || COLUMN_MAPPING[name] || null;
+    const cleaned = name.replace(/^\uFEFF/, '').trim();
+    const normalized = cleaned.toLowerCase();
+    return COLUMN_MAPPING[normalized] || COLUMN_MAPPING[cleaned] || null;
 }
 
-/**
- * Normalize market value
- */
 function normalizeMarket(value) {
     if (!value) return null;
     const normalized = value.toLowerCase().trim();
     return MARKET_MAPPING[normalized] || value;
 }
 
-/**
- * Normalize currency value
- */
 function normalizeCurrency(value) {
     if (!value) return 'CNY';
     const normalized = value.toLowerCase().trim();
     return CURRENCY_MAPPING[normalized] || value.toUpperCase();
 }
 
-/**
- * Validate asset data
- */
+function normalizeSymbol(symbol, market) {
+    if (!symbol) return null;
+    const trimmed = symbol.trim().toUpperCase();
+
+    if (market === 'A股') {
+        if (/^\d{6}\.(SS|SZ|SHH|SHZ)$/.test(trimmed)) {
+            return trimmed;
+        }
+        if (/^\d{6}$/.test(trimmed)) {
+            return trimmed.startsWith('6') ? `${trimmed}.SS` : `${trimmed}.SZ`;
+        }
+    }
+
+    if (market === '港股') {
+        if (/^\d{4,5}\.HK$/.test(trimmed)) {
+            return trimmed;
+        }
+        if (/^\d{4,5}$/.test(trimmed)) {
+            return `${trimmed}.HK`;
+        }
+    }
+
+    return trimmed;
+}
+
+function extractSymbolFromName(name) {
+    if (!name) return null;
+    const match = name.match(/^\s*([A-Za-z0-9.\-]+)\s*[-–—]/);
+    if (match && match[1]) {
+        return match[1];
+    }
+    const leadingToken = name.match(/^\s*([A-Za-z0-9.\-]{2,})\s+/);
+    if (leadingToken && leadingToken[1]) {
+        return leadingToken[1];
+    }
+    if (/^[A-Za-z0-9.\-]+$/.test(name.trim())) {
+        return name.trim();
+    }
+    return null;
+}
+
 function validateAsset(asset) {
     const errors = [];
 
@@ -104,7 +151,9 @@ function validateAsset(asset) {
 }
 
 /**
- * Parse CSV file and return structured data
+ * @brief 解析 CSV 文件为结构化资产列表
+ * @param {File} file CSV 文件对象
+ * @return {Promise<{ success: Array, errors: Array, total: number }>} 解析结果
  */
 export function parseCSV(file) {
     return new Promise((resolve, reject) => {
@@ -122,7 +171,6 @@ export function parseCSV(file) {
                 const errors = [];
 
                 results.data.forEach((row, index) => {
-                    // Map columns
                     const mappedRow = {};
                     for (const [key, value] of Object.entries(row)) {
                         const normalizedKey = normalizeColumnName(key);
@@ -131,21 +179,25 @@ export function parseCSV(file) {
                         }
                     }
 
-                    // Normalize values
+                    const normalizedMarket = normalizeMarket(mappedRow.market);
                     const asset = {
                         name: mappedRow.name?.trim() || '',
-                        market: normalizeMarket(mappedRow.market),
+                        market: normalizedMarket,
                         type: mappedRow.type?.trim() || '股票',
                         quantity: parseFloat(mappedRow.quantity) || 0,
                         price: parseFloat(mappedRow.price) || 0,
-                        currency: normalizeCurrency(mappedRow.currency)
+                        currency: normalizeCurrency(mappedRow.currency),
+                        symbol: normalizeSymbol(
+                            mappedRow.symbol || extractSymbolFromName(mappedRow.name),
+                            normalizedMarket
+                        ),
+                        account: normalizeAccountName(mappedRow.account)
                     };
 
-                    // Validate
                     const validationErrors = validateAsset(asset);
                     if (validationErrors.length > 0) {
                         errors.push({
-                            row: index + 2, // +2 for header row and 1-based index
+                            row: index + 2,
                             errors: validationErrors,
                             data: row
                         });
@@ -168,7 +220,9 @@ export function parseCSV(file) {
 }
 
 /**
- * Import assets from CSV file to database
+ * @brief 从 CSV 导入资产到云端数据库
+ * @param {File} file CSV 文件
+ * @return {Promise<Object>} 导入统计
  */
 export async function importFromCSV(file) {
     const parseResult = await parseCSV(file);
@@ -186,32 +240,31 @@ export async function importFromCSV(file) {
 }
 
 /**
- * Generate sample CSV content for download
+ * @brief 生成示例 CSV 模板内容（包含所属账户列）
+ * @return {string} CSV 文本
  */
 export function generateSampleCSV() {
-    const headers = ['名称', '市场', '类型', '数量', '价格', '币种'];
+    const headers = ['名称', '代码', '市场', '类型', '数量', '价格', '币种', '所属账户'];
     const samples = [
-        ['贵州茅台', 'A股', '股票', '100', '1800.00', 'CNY'],
-        ['Apple Inc.', '美股', '股票', '50', '175.50', 'USD'],
-        ['腾讯控股', '港股', '股票', '200', '350.00', 'HKD'],
-        ['招商银行活期', '现金', '存款', '1', '50000.00', 'CNY'],
-        ['10年期国债', '国债', '债券', '1', '100000.00', 'CNY']
+        ['贵州茅台', '600519.SS', 'A股', '股票', '100', '1800.00', 'CNY', '东方财富'],
+        ['Apple Inc.', 'AAPL', '美股', '股票', '50', '175.50', 'USD', 'IBKR'],
+        ['腾讯控股', '0700.HK', '港股', '股票', '200', '350.00', 'HKD', '富途'],
+        ['招商银行活期', '', '现金', '存款', '1', '50000.00', 'CNY', '招商银行'],
+        ['10年期国债', '', '国债', '债券', '1', '100000.00', 'CNY', '默认账户']
     ];
 
-    const csvContent = [
+    return [
         headers.join(','),
         ...samples.map(row => row.join(','))
     ].join('\n');
-
-    return csvContent;
 }
 
 /**
- * Download sample CSV file
+ * @brief 触发下载示例 CSV 文件
  */
 export function downloadSampleCSV() {
     const content = generateSampleCSV();
-    const blob = new Blob(['\ufeff' + content], { type: 'text/csv;charset=utf-8' }); // BOM for Excel
+    const blob = new Blob(['\ufeff' + content], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
 
     const link = document.createElement('a');
