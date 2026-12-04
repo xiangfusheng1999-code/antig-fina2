@@ -3,7 +3,8 @@
  */
 import { assetService } from '../db/database.js';
 import { icons } from './navbar.js';
-import { searchStocks, getStockQuote } from '../services/stockApi.js';
+import { searchStocks, getStockQuote, decodeUnicodeEscapes } from '../services/stockApi.js';
+import { PRESET_ACCOUNTS, DEFAULT_ACCOUNT, normalizeAccountName } from '../services/accountSyncService.js';
 
 const MARKETS = ['A股', '美股', '港股', '现金', '国债'];
 const CURRENCIES = {
@@ -59,7 +60,7 @@ export function createAssetFormModal(asset = null, onSave = null) {
                 class="form-input" 
                 id="asset-name" 
                 placeholder="输入股票名称或代码搜索，如：茅台、AAPL、腾讯"
-                value="${asset?.name || ''}"
+                value="${decodeUnicodeEscapes(asset?.name || '')}"
                 autocomplete="off"
                 required
               >
@@ -134,15 +135,32 @@ export function createAssetFormModal(asset = null, onSave = null) {
             </div>
           </div>
           
-          <div class="form-group">
-            <label class="form-label" for="asset-type">类型（可选）</label>
-            <input 
-              type="text" 
-              class="form-input" 
-              id="asset-type" 
-              placeholder="股票、存款、债券..."
-              value="${asset?.type || ''}"
-            >
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label" for="asset-account">所属账户 / 平台</label>
+              <input 
+                type="text" 
+                class="form-input" 
+                id="asset-account" 
+                list="account-presets"
+                placeholder="如：IBKR、富途、东方财富、招行"
+                value="${asset?.account || DEFAULT_ACCOUNT}"
+              >
+              <datalist id="account-presets">
+                ${PRESET_ACCOUNTS.map(acc => `<option value="${acc}"></option>`).join('')}
+              </datalist>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="asset-type">类型（可选）</label>
+              <input 
+                type="text" 
+                class="form-input" 
+                id="asset-type" 
+                placeholder="股票、存款、债券..."
+                value="${asset?.type || ''}"
+              >
+            </div>
           </div>
         </form>
       </div>
@@ -166,6 +184,7 @@ export function createAssetFormModal(asset = null, onSave = null) {
   const currencySelect = overlay.querySelector('#asset-currency');
   const priceInput = overlay.querySelector('#asset-price');
   const typeInput = overlay.querySelector('#asset-type');
+  const accountInput = overlay.querySelector('#asset-account');
   const refreshPriceBtn = overlay.querySelector('#refresh-price-btn');
 
   // Close modal handler
@@ -368,12 +387,13 @@ export function createAssetFormModal(asset = null, onSave = null) {
 
     const assetData = {
       name: nameInput.value.trim(),
-      symbol: selectedStock?.symbol || null,
+      symbol: selectedStock?.symbol ?? asset?.symbol ?? null,
       market: marketSelect.value,
       currency: currencySelect.value,
       quantity: parseFloat(overlay.querySelector('#asset-quantity').value),
       price: parseFloat(priceInput.value),
-      type: typeInput.value.trim() || '股票'
+      type: typeInput.value.trim() || '股票',
+      account: normalizeAccountName(accountInput?.value)
     };
 
     try {

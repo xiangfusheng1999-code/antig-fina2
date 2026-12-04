@@ -1,0 +1,26 @@
+name: Sync IBKR Flex Holdings
+
+on:
+  schedule:
+    # UTC 22:15 (周一至周五) = 北京时间周二至周六 06:15，美股收盘后自动同步 IBKR 持仓
+    - cron: '15 22 * * 1-5'
+  workflow_dispatch:
+
+jobs:
+  sync-ibkr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Sync IBKR Flex holdings to Firestore
+        env:
+          IBKR_FLEX_TOKEN: ${{ secrets.IBKR_FLEX_TOKEN }}
+          IBKR_FLEX_QUERY_ID: ${{ secrets.IBKR_FLEX_QUERY_ID }}
+          FIREBASE_PROJECT_ID: antig-fina2git-22242749-2e386
+        run: node scripts/sync-ibkr-to-firestore.mjs

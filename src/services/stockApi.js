@@ -79,6 +79,18 @@ const EXCHANGE_TO_CURRENCY = {
 const TENCENT_SMARTBOX_BASE = '/api/tencent/suggest';
 
 /**
+ * @brief 将字符串中的 Unicode 转义序列（如 \u83ab 或 \\u83ab）安全解码为中文字符
+ * @param {string} text 原始文本
+ * @return {string} 解码后的文本
+ */
+export function decodeUnicodeEscapes(text) {
+    if (text === null || text === undefined) return '';
+    return String(text).replace(/\\+u([0-9a-fA-F]{4})/g, (_, hex) =>
+        String.fromCharCode(parseInt(hex, 16))
+    );
+}
+
+/**
  * Search stocks using Tencent Smartbox API (Best for HK/A-shares)
  */
 async function searchStocksTencent(query) {
@@ -100,13 +112,7 @@ async function searchStocksTencent(query) {
             const marketCode = parts[0]; // hk, sz, sh, us
             const code = parts[1];
 
-            let name = parts[2];
-            try {
-                // Try decode if it's unicode escaped, though usually it comes as raw string from proxy
-                name = decodeURIComponent(JSON.parse(`"${parts[2].replace(/\\u/g, '\\u')}"`));
-            } catch (e) {
-                // Ignore, use raw
-            }
+            const name = decodeUnicodeEscapes(parts[2]);
 
             let market = '其他';
             let formattedSymbol = code;

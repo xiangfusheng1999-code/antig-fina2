@@ -1,5 +1,7 @@
 /**
- * SVG Icons
+ * @file navbar.js
+ * @brief 全局导航栏与图标库组件
+ * @details 提供 Obsidian/Alabaster 双主题切换按钮与全局锁定状态指示器
  */
 export const icons = {
   dashboard: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -92,11 +94,29 @@ export const icons = {
   unlock: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
     <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
     <path d="M7 11V7a5 5 0 0 1 9.9-1"/>
+  </svg>`,
+
+  sun: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="4"/>
+    <path d="M12 2v2"/>
+    <path d="M12 20v2"/>
+    <path d="m4.93 4.93 1.41 1.41"/>
+    <path d="m17.66 17.66 1.41 1.41"/>
+    <path d="M2 12h2"/>
+    <path d="M20 12h2"/>
+    <path d="m6.34 17.66-1.41 1.41"/>
+    <path d="m19.07 4.93-1.41 1.41"/>
+  </svg>`,
+
+  moon: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
   </svg>`
 };
 
 /**
- * Navigation bar component
+ * @brief 创建顶部导航栏组件
+ * @param {string} [currentPage='dashboard'] 当前激活页面标识
+ * @return {HTMLElement} 导航栏 DOM 元素
  */
 export function createNavbar(currentPage = 'dashboard') {
   const nav = document.createElement('nav');
@@ -104,8 +124,11 @@ export function createNavbar(currentPage = 'dashboard') {
   nav.innerHTML = `
     <div class="container navbar-content">
       <div class="navbar-brand">
-        ${icons.pieChart}
-        <span>财务汇总</span>
+        <div class="brand-mark">${icons.pieChart}</div>
+        <div class="brand-text">
+          <span class="brand-title">财务汇总</span>
+          <span class="brand-tag">Wealth</span>
+        </div>
       </div>
       <ul class="navbar-nav">
         <li>
@@ -128,52 +151,83 @@ export function createNavbar(currentPage = 'dashboard') {
         </li>
       </ul>
       <div class="navbar-actions">
-        <button class="btn btn-ghost btn-sm" id="lock-status-btn" title="锁定状态">
+        <button class="icon-btn" id="theme-toggle-btn" title="切换浅色/深色主题" aria-label="切换主题">
+          <span id="theme-icon">${icons.sun}</span>
+        </button>
+        <button class="lock-pill" id="lock-status-btn" title="锁定状态">
           <span id="lock-icon">${icons.lock}</span>
+          <span class="lock-label" id="lock-label">已锁定</span>
         </button>
       </div>
     </div>
   `;
 
-  // Setup lock status button
+  setupThemeToggle(nav);
   setupLockStatusButton(nav);
 
   return nav;
 }
 
 /**
- * Setup lock status button
+ * @brief 初始化深浅主题切换按钮逻辑
+ * @param {HTMLElement} nav 导航栏 DOM 元素
+ */
+function setupThemeToggle(nav) {
+  const btn = nav.querySelector('#theme-toggle-btn');
+  const iconEl = nav.querySelector('#theme-icon');
+  if (!btn || !iconEl) return;
+
+  const syncIcon = () => {
+    const isLight = document.documentElement.dataset.theme === 'light';
+    iconEl.innerHTML = isLight ? icons.moon : icons.sun;
+    btn.title = isLight ? '切换到 Obsidian 深色主题' : '切换到 Alabaster 浅色主题';
+  };
+
+  syncIcon();
+
+  btn.addEventListener('click', () => {
+    const isLight = document.documentElement.dataset.theme === 'light';
+    const nextTheme = isLight ? 'dark' : 'light';
+    document.documentElement.dataset.theme = nextTheme;
+    try {
+      localStorage.setItem('fina-theme', nextTheme);
+    } catch (e) {
+      // 忽略存储限制
+    }
+    syncIcon();
+    window.dispatchEvent(new CustomEvent('app:theme-changed', { detail: nextTheme }));
+  });
+}
+
+/**
+ * @brief 初始化锁定状态胶囊按钮
+ * @param {HTMLElement} nav 导航栏 DOM 元素
  */
 function setupLockStatusButton(nav) {
   const btn = nav.querySelector('#lock-status-btn');
   const iconEl = nav.querySelector('#lock-icon');
+  const labelEl = nav.querySelector('#lock-label');
 
-  // Import password manager
   import('../services/passwordManager.js').then(({ isUnlocked, lock }) => {
     import('../components/unlockDialog.js').then(({ showUnlockDialog }) => {
-      // Update icon based on lock status
       const updateIcon = () => {
         const unlocked = isUnlocked();
         iconEl.innerHTML = unlocked ? icons.unlock : icons.lock;
+        if (labelEl) labelEl.textContent = unlocked ? '已解锁' : '已锁定';
         btn.title = unlocked ? '点击锁定' : '点击解锁';
-        btn.style.color = unlocked ? 'var(--color-success)' : 'var(--color-text-secondary)';
+        btn.classList.toggle('unlocked', unlocked);
       };
 
-      // Initial update
       updateIcon();
 
-      // Listen for lock/unlock events
       window.addEventListener('app:locked', updateIcon);
       window.addEventListener('app:unlocked', updateIcon);
 
-      // Handle click
       btn.addEventListener('click', () => {
         if (isUnlocked()) {
           lock();
         } else {
-          showUnlockDialog(() => {
-            // Already handled by event listener
-          });
+          showUnlockDialog(() => {});
         }
       });
     });
@@ -181,7 +235,9 @@ function setupLockStatusButton(nav) {
 }
 
 /**
- * Get market badge class
+ * @brief 获取市场徽章对应的 CSS 类名
+ * @param {string} market 市场名称
+ * @return {string} 徽章样式类名
  */
 export function getMarketBadgeClass(market) {
   const classes = {

@@ -6,6 +6,7 @@ import { createNavbar } from './components/navbar.js';
 import { renderDashboard } from './pages/dashboard.js';
 import { renderAssets } from './pages/assets.js';
 import { renderSettings } from './pages/settings.js';
+import { runStartupAutoRefresh } from './services/priceRefreshService.js';
 
 // Current page state
 let currentPage = 'dashboard';
@@ -29,6 +30,9 @@ async function init() {
 
   // Render initial page
   await navigateTo(currentPage);
+
+  // 每次打开应用自动刷新一次最新行情、汇率并更新今日资产快照（异步不阻塞首屏）
+  runStartupAutoRefresh();
 }
 
 /**
@@ -70,7 +74,7 @@ async function navigateTo(page) {
 
   // Render page content
   const mainContent = document.querySelector('#main-content');
-  mainContent.innerHTML = '<div class="flex justify-center items-center" style="height: 50vh;"><div class="text-secondary">加载中...</div></div>';
+  mainContent.innerHTML = '<div class="page-loading"><div class="loading-spinner"></div><span class="text-secondary text-sm">正在加载资产视图...</span></div>';
 
   try {
     switch (page) {

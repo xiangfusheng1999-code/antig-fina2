@@ -5,112 +5,10 @@ import { assetService } from '../db/database.js';
 import { icons } from '../components/navbar.js';
 import { showAddAssetModal } from '../components/assetForm.js';
 import { createAssetList } from '../components/assetList.js';
+import { showSmartSyncModal } from '../components/smartSyncModal.js';
 import { importFromCSV, downloadSampleCSV } from '../services/csvParser.js';
-import { getStockQuote } from '../services/stockApi.js';
+import { refreshAllPrices, syncTodaySnapshot } from '../services/priceRefreshService.js';
 import { requireUnlock } from '../components/unlockDialog.js';
-
-let hasAutoRefreshed = false;
-
-/**
- * Refresh all stock prices
- * @param {Function} onProgress - Progress callback (current, total)
- * @returns {Promise<{updated: number, failed: number}>}
- */
-async function refreshAllPrices(onProgress) {
-  const assets = await assetService.getAll();
-
-  // 兼容 CSV 导入未带 symbol 的情况，尝试从名称中提取
-  const normalizeSymbol = (symbol, market) => {
-    if (!symbol) return null;
-    const trimmed = symbol.trim().toUpperCase();
-    if (market === 'A股') {
-      if (/^\d{6}\.(SS|SZ|SHH|SHZ)$/.test(trimmed)) return trimmed;
-      if (/^\d{6}$/.test(trimmed)) return trimmed.startsWith('6') ? `${trimmed}.SS` : `${trimmed}.SZ`;
-    }
-    if (market === '港股') {
-      if (/^\d{4,5}\.HK$/.test(trimmed)) return trimmed;
-      if (/^\d{4,5}$/.test(trimmed)) return `${trimmed}.HK`;
-    }
-    return trimmed;
-  };
-
-  const extractSymbolFromName = (name) => {
-    if (!name) return null;
-    const match = name.match(/^\s*([A-Za-z0-9.\-]+)\s*[-–—]/);
-    if (match && match[1]) return match[1];
-    const leadingToken = name.match(/^\s*([A-Za-z0-9.\-]{2,})\s+/);
-    if (leadingToken && leadingToken[1]) return leadingToken[1];
-    if (/^[A-Za-z0-9.\-]+$/.test(name.trim())) return name.trim();
-    if (/^\d{6}/.test(name.trim())) return name.trim().slice(0, 6);
-    return null;
-  };
-
-  for (const asset of assets) {
-    if (!asset.symbol && !['现金', '国债'].includes(asset.market)) {
-      const inferred = normalizeSymbol(extractSymbolFromName(asset.name), asset.market);
-      if (inferred) {
-        await assetService.update(asset.id, { ...asset, symbol: inferred });
-        asset.symbol = inferred;
-      }
-    }
-  }
-
-  // Filter assets that have stock symbols (stocks only, not cash/bonds)
-  const stockAssets = assets.filter(asset =>
-    asset.symbol &&
-    !['现金', '国债'].includes(asset.market)
-  );
-
-  let updated = 0;
-  let failed = 0;
-  let unchanged = 0;
-  const failedAssets = [];
-
-  for (let i = 0; i < stockAssets.length; i++) {
-    const asset = stockAssets[i];
-
-    if (onProgress) {
-      onProgress(i + 1, stockAssets.length, asset.name);
-    }
-
-    try {
-      const quote = await getStockQuote(asset.symbol);
-
-      if (quote && quote.price) {
-        const oldPrice = asset.price;
-        const newPrice = quote.price;
-
-        // 只有价格实际发生变化时才更新
-        if (Math.abs(newPrice - oldPrice) > 0.001) {
-          await assetService.update(asset.id, {
-            ...asset,
-            price: newPrice
-          });
-          updated++;
-          console.log(`[Refresh] Updated ${asset.symbol}: ${oldPrice} → ${newPrice}`);
-        } else {
-          unchanged++;
-          console.log(`[Refresh] ${asset.symbol} price unchanged: ${oldPrice}`);
-        }
-      } else {
-        failed++;
-        failedAssets.push({ name: asset.name, symbol: asset.symbol, reason: '无法获取价格' });
-        console.error(`[Refresh] Failed to get price for ${asset.symbol}`);
-      }
-    } catch (error) {
-      console.error(`[Refresh] Error updating ${asset.symbol}:`, error);
-      failed++;
-      failedAssets.push({ name: asset.name, symbol: asset.symbol, reason: error.message });
-    }
-
-    // Rate limiting: wait 1 second between API calls (Sina API has relaxed limits)
-    if (i < stockAssets.length - 1) {
-      await new Promise(resolve => setTimeout(resolve, 1000));
-    }
-  }
-
-  return { updated, failed, unchanged, total: stockAssets.length, failedAssets };
-}
 
 /**
  * Render assets page
@@ -119,28 +17,39 @@ export async function renderAssets(container) {
   container.innerHTML = `
     <div class="page">
       <div class="container">
-        <div class="page-header flex justify-between items-center">
+        <div class="page-header flex justify-between items-center" style="flex-wrap: wrap; gap: 16px;">
           <div>
             <h1 class="page-title">资产管理</h1>
-            <p class="page-subtitle">添加、编辑和管理您的资产信息</p>
+            <p class="page-subtitle">添加、编辑、导入持仓，并支持一键同步最新免费行情</p>
           </div>
-          <div class="flex gap-3">
+          <div class="flex gap-2" style="flex-wrap: wrap;">
+            <button class="btn btn-primary" id="smart-sync-btn" title="截图 AI 识别 / 文本快录 / IBKR 一键同步">
+              ${icons.upload}
+              智能同步
+            </button>
             <button class="btn btn-secondary" id="refresh-all-btn" title="刷新所有股票价格">
               ${icons.refresh}
               刷新价格
             </button>
-            <div class="file-input-wrapper">
-              <input type="file" class="file-input" id="csv-import" accept=".csv,.txt">
-              <label class="file-input-label" for="csv-import">
-                ${icons.upload}
-                导入 CSV
-              </label>
-            </div>
-            <button class="btn btn-primary" id="add-asset-btn">
+            <label class="btn btn-secondary btn-file-label" for="csv-import" title="从 CSV 导入持仓">
+              ${icons.upload}
+              <span>导入 CSV</span>
+              <input type="file" id="csv-import" accept=".csv,.txt">
+            </label>
+            <button class="btn btn-outline" id="add-asset-btn">
               ${icons.plus}
               添加资产
             </button>
           </div>
+        </div>
+
+        <!-- 分组视角切换 -->
+        <div class="flex justify-between items-center mb-4" style="flex-wrap: wrap; gap: 12px;">
+          <div class="segmented-control">
+            <button type="button" class="segmented-btn active" data-asset-groupby="market">按市场分组</button>
+            <button type="button" class="segmented-btn" data-asset-groupby="account">按所属账户分组</button>
+          </div>
+          <span class="text-xs text-secondary">支持按券商/平台账户局部覆盖，互不干扰</span>
         </div>
         
         <!-- Refresh Status -->
@@ -151,8 +60,9 @@ export async function renderAssets(container) {
         
         <!-- Asset List -->
         <div id="asset-list-container">
-          <div class="flex justify-center items-center" style="height: 200px;">
-            <div class="text-secondary">加载中...</div>
+          <div class="page-loading" style="height: 220px;">
+            <div class="loading-spinner"></div>
+            <span class="text-secondary text-sm">正在加载资产列表...</span>
           </div>
         </div>
       </div>
@@ -183,7 +93,7 @@ export async function renderAssets(container) {
     try {
       const result = await refreshAllPrices((current, total, name) => {
         progressEl.textContent = `正在刷新 (${current}/${total}): ${name}`;
-      });
+      }, { source: 'manual_refresh' });
 
       if (result.total === 0) {
         refreshStatus.innerHTML = `
@@ -252,14 +162,38 @@ export async function renderAssets(container) {
     }
   };
 
-  // Refresh function
+  let currentGroupBy = 'market';
+
+  /**
+   * @brief 刷新资产列表并同步今日资产快照
+   */
   async function refreshList() {
     const assets = await assetService.getAll();
-    await createAssetList(listContainer, refreshList, assets);
+    await createAssetList(listContainer, handleAssetMutation, assets, currentGroupBy);
+  }
+  async function handleAssetMutation() {
+    await refreshList();
+    await syncTodaySnapshot('asset_change');
   }
   async function renderListFromAssets(assets) {
-    await createAssetList(listContainer, refreshList, assets);
+    await createAssetList(listContainer, handleAssetMutation, assets, currentGroupBy);
   }
+
+  // 分组视角切换（按市场 / 按账户）
+  container.querySelectorAll('[data-asset-groupby]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      currentGroupBy = btn.dataset.assetGroupby || 'market';
+      container.querySelectorAll('[data-asset-groupby]').forEach(b => b.classList.toggle('active', b === btn));
+      await refreshList();
+    });
+  });
+
+  // 智能同步弹窗
+  container.querySelector('#smart-sync-btn')?.addEventListener('click', () => {
+    requireUnlock(() => showSmartSyncModal(async () => {
+      await handleAssetMutation();
+    }));
+  });
 
   // Refresh all prices button
   refreshBtn.addEventListener('click', () => {
@@ -268,7 +202,7 @@ export async function renderAssets(container) {
 
   // Add asset button
   container.querySelector('#add-asset-btn').addEventListener('click', () => {
-    requireUnlock(() => showAddAssetModal(refreshList));
+    requireUnlock(() => showAddAssetModal(handleAssetMutation));
   });
 
   // CSV import
@@ -299,6 +233,7 @@ export async function renderAssets(container) {
             </div>
           `;
           await refreshList();
+          await syncTodaySnapshot('asset_change');
         } else {
           importStatus.innerHTML = `
             <div class="alert alert-warning">
@@ -340,10 +275,5 @@ export async function renderAssets(container) {
   // Initial load + realtime sync
   await refreshList();
   assetService.subscribe(renderListFromAssets);
-
-  if (!hasAutoRefreshed) {
-    hasAutoRefreshed = true;
-    await runRefreshAllPrices();
-  }
 }
 
