@@ -132,15 +132,6 @@ export async function refreshAllPrices(onProgress = null, options = {}) {
         }
 
         try {
-            // 美股以 IBKR 同步数据为准：已有有效价格时不覆盖
-            const isIbkrUsStock = asset.market === '美股'
-                && (asset.source === 'ibkr' || asset.account === 'IBKR')
-                && (Number(asset.price) || 0) > 0;
-            if (isIbkrUsStock) {
-                unchanged++;
-                continue;
-            }
-
             const quote = await getStockQuote(asset.symbol);
 
             if (quote && quote.price) {

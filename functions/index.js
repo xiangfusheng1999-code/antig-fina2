@@ -353,12 +353,7 @@ exports.dailyAssetSnapshot = onSchedule({
     const market = asset.market || '其他';
     const currency = asset.currency || 'CNY';
 
-    // 美股以 IBKR 同步数据为准：已有有效价格时不覆盖
-    const isIbkrUsStock = market === '美股'
-      && (asset.source === 'ibkr' || asset.account === 'IBKR')
-      && price > 0;
-
-    if (asset.symbol && !['现金', '国债'].includes(market) && !isIbkrUsStock) {
+    if (asset.symbol && !['现金', '国债'].includes(market)) {
       if (stockIndex > 0) {
         await new Promise(resolve => setTimeout(resolve, 250));
       }
