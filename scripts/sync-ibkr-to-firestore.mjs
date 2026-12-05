@@ -265,6 +265,10 @@ export async function main() {
     const baseUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents`;
     console.log(`[IBKR Sync] Fetching Flex Query ${queryId}...`);
     const xml = await fetchIbkrXml(token, queryId);
+    const stmtTag = xml.match(/<FlexStatement\b[^>]*>/i)?.[0] || '';
+    const toDate = stmtTag.match(/toDate="([^"]*)"/i)?.[1] || 'unknown';
+    const whenGen = stmtTag.match(/whenGenerated="([^"]*)"/i)?.[1] || 'unknown';
+    console.log(`[IBKR Sync] Statement date=${toDate}, generated=${whenGen}`);
     const incomingItems = parseIbkrFlexXml(xml, 'IBKR');
 
     if (incomingItems.length === 0) {

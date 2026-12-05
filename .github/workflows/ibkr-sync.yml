@@ -2,8 +2,9 @@ name: Sync IBKR Flex Holdings
 
 on:
   schedule:
-    # UTC 22:15 (周一至周五) = 北京时间周二至周六 06:15，美股收盘后自动同步 IBKR 持仓
-    - cron: '15 22 * * 1-5'
+    # UTC 04:30 与 08:00 (周二至周六) = 北京时间 12:30 与 16:00，等待 IBKR 完成美东日终清算后再同步
+    - cron: '30 4 * * 2-6'
+    - cron: '0 8 * * 2-6'
   workflow_dispatch:
 
 jobs:
