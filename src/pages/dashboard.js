@@ -2,7 +2,7 @@
  * @file dashboard.js
  * @brief 资产总览页面：Hero 资产总览、全宽总资产走势图、日/月/年收益走势图与分布分析
  */
-import { assetService } from '../db/database.js';
+import { assetService, cloudSettingsService } from '../db/database.js';
 import { convertToCNY, formatCurrency, getExchangeRates } from '../services/exchangeRate.js';
 import { decodeUnicodeEscapes } from '../services/stockApi.js';
 import { icons } from '../components/navbar.js';
@@ -22,6 +22,14 @@ import {
 } from '../services/snapshotService.js';
 import { showSnapshotManagerModal } from '../components/snapshotModal.js';
 import { requireUnlock } from '../components/unlockDialog.js';
+import { buildDashboardViewData, isCashAsset } from '../services/assetGrouping.js';
+import {
+    DEFAULT_DASHBOARD_SECTION_ORDER,
+    DASHBOARD_SECTION_META,
+    normalizeSectionOrder,
+    moveSection,
+    reorderSection
+} from '../services/dashboardLayout.js';
 
 const RISK_THRESHOLDS = {
     singleAsset: 0.30,
@@ -34,6 +42,9 @@ const dashboardState = {
     trendRange: '30d',
     profitPeriod: 'day',
     profitMetric: 'amount',
+    groupMode: 'market',
+    sectionOrder: cloudSettingsService.getLocalDashboardSectionOrder(),
+    layoutEditMode: false,
     lastSyncDetail: null,
     hasAutoRecordedToday: false
 };
@@ -64,6 +75,27 @@ function getLatestDailyDelta(snapshots = []) {
 }
 
 /**
+ * @brief 生成单个总览板块顶部的排序工具栏 HTML
+ * @param {string} sectionId 板块唯一标识
+ * @return {string} 工具栏 HTML 字符串
+ */
+function buildSectionOrderBarHtml(sectionId) {
+    const title = DASHBOARD_SECTION_META[sectionId]?.title || sectionId;
+    return `
+      <div class="section-order-bar hidden">
+        <div class="section-order-left">
+          <span class="drag-handle" title="拖拽调整板块顺序">⋮⋮</span>
+          <span class="font-medium text-sm">${title}</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" class="btn btn-secondary btn-sm section-move-btn" data-move-section="${sectionId}" data-move-dir="up" title="上移">↑ 上移</button>
+          <button type="button" class="btn btn-secondary btn-sm section-move-btn" data-move-section="${sectionId}" data-move-dir="down" title="下移">↓ 下移</button>
+        </div>
+      </div>
+    `;
+}
+
+/**
  * @brief 渲染总览页（Hero 资产总览、全宽走势图、配置饼图与持仓明细）
  * @param {HTMLElement} container 页面挂载容器
  */
@@ -76,7 +108,10 @@ export async function renderDashboard(container) {
             <h1 class="page-title">资产总览</h1>
             <p class="page-subtitle">跨市场资产配置、历史净值与收益表现</p>
           </div>
-          <div id="sync-status-pill" class="sync-pill">准备同步行情...</div>
+          <div class="flex items-center gap-2" style="flex-wrap: wrap;">
+            <button type="button" class="btn btn-secondary btn-sm" id="toggle-layout-edit-btn">调整板块顺序</button>
+            <div id="sync-status-pill" class="sync-pill">准备同步行情...</div>
+          </div>
         </div>
         
         <div id="dashboard-content">
@@ -106,27 +141,134 @@ export async function renderDashboard(container) {
     window.addEventListener('app:refresh-status', activeRefreshStatusHandler);
 
     const contentContainer = container.querySelector('#dashboard-content');
+    const toggleLayoutBtn = container.querySelector('#toggle-layout-edit-btn');
     let latestAssets = [];
     let latestTotals = null;
     let latestSnapshots = [];
-    let latestByMarket = {};
-    let latestTop10Assets = {};
 
     /**
-     * @brief 渲染饼图区域（用于初始绘制与主题切换重绘）
+     * @brief 同步刷新排序按钮与板块 DOM 顺序
      */
-    const renderPieSection = () => {
+    const applySectionOrderToDom = () => {
+        const order = normalizeSectionOrder(dashboardState.sectionOrder);
+        dashboardState.sectionOrder = order;
+
+        if (toggleLayoutBtn) {
+            toggleLayoutBtn.textContent = dashboardState.layoutEditMode ? '完成布局' : '调整板块顺序';
+            toggleLayoutBtn.className = `btn btn-sm ${dashboardState.layoutEditMode ? 'btn-primary' : 'btn-secondary'}`;
+        }
+
+        const bannerEl = contentContainer.querySelector('#layout-edit-banner');
+        if (bannerEl) {
+            bannerEl.classList.toggle('hidden', !dashboardState.layoutEditMode);
+        }
+
+        const sectionsWrap = contentContainer.querySelector('#dashboard-sections');
+        if (!sectionsWrap) return;
+
+        order.forEach((secId, idx) => {
+            const secEl = sectionsWrap.querySelector(`.dashboard-section[data-section-id="${secId}"]`);
+            if (!secEl) return;
+            sectionsWrap.appendChild(secEl);
+            secEl.classList.toggle('is-editing', dashboardState.layoutEditMode);
+            secEl.setAttribute('draggable', dashboardState.layoutEditMode ? 'true' : 'false');
+
+            const bar = secEl.querySelector('.section-order-bar');
+            if (bar) {
+                bar.classList.toggle('hidden', !dashboardState.layoutEditMode);
+            }
+            const upBtn = secEl.querySelector('[data-move-dir="up"]');
+            const downBtn = secEl.querySelector('[data-move-dir="down"]');
+            if (upBtn) upBtn.disabled = idx === 0;
+            if (downBtn) downBtn.disabled = idx === order.length - 1;
+        });
+    };
+
+    /**
+     * @brief 应用新的板块顺序并同步持久化到云端与本地缓存
+     * @param {Array<string>} nextOrder 新板块顺序
+     */
+    const persistSectionOrder = (nextOrder) => {
+        dashboardState.sectionOrder = normalizeSectionOrder(nextOrder);
+        applySectionOrderToDom();
+        cloudSettingsService.setDashboardSectionOrder(dashboardState.sectionOrder).catch(err => {
+            console.warn('[DashboardLayout] 同步云端板块顺序失败:', err?.message || err);
+        });
+    };
+
+    toggleLayoutBtn?.addEventListener('click', () => {
+        dashboardState.layoutEditMode = !dashboardState.layoutEditMode;
+        applySectionOrderToDom();
+    });
+
+    /**
+     * @brief 根据当前分类视角（按市场/按证券账户）渲染饼图与重点持仓明细
+     */
+    const renderDistributionSection = () => {
         const marketCanvas = contentContainer.querySelector('#market-chart');
         const assetCanvas = contentContainer.querySelector('#asset-chart');
-        if (!marketCanvas || !assetCanvas) return;
+        const tbodyEl = contentContainer.querySelector('#top-holdings-tbody');
+        if (!marketCanvas || !assetCanvas || !tbodyEl) return;
 
-        createPieChart(marketCanvas, latestByMarket);
+        const isAccountMode = dashboardState.groupMode === 'account';
+        contentContainer.querySelectorAll('[data-dashboard-group]').forEach(btn => {
+            btn.classList.toggle('active', btn.dataset.dashboardGroup === dashboardState.groupMode);
+        });
+
+        const viewData = buildDashboardViewData(latestAssets, dashboardState.groupMode);
+        const totalCNY = latestTotals?.totalCNY || 0;
+
+        const primaryTitleEl = contentContainer.querySelector('#primary-dist-title');
+        const primarySubEl = contentContainer.querySelector('#primary-dist-subtitle');
+        const holdingTitleEl = contentContainer.querySelector('#holding-dist-title');
+        const holdingSubEl = contentContainer.querySelector('#holding-dist-subtitle');
+        const detailSubEl = contentContainer.querySelector('#detail-table-subtitle');
+
+        if (primaryTitleEl) primaryTitleEl.textContent = isAccountMode ? '证券账户分布' : '市场分布';
+        if (primarySubEl) primarySubEl.textContent = isAccountMode ? '各券商与平台账户净值占比' : '跨市场敞口配置比例';
+        if (holdingTitleEl) holdingTitleEl.textContent = isAccountMode ? '持仓与账户现金分布 (Top 10)' : '持仓分布 (Top 10)';
+        if (holdingSubEl) holdingSubEl.textContent = isAccountMode ? '不同账户的现金分开统计展示' : '各账户现金已合并计算权重';
+        if (detailSubEl) {
+            detailSubEl.textContent = isAccountMode
+                ? '按证券账户视角排列，不同账户的现金分开展示（前 10 项）'
+                : '按人民币折算市值降序排列，所有账户现金合并展示（前 10 项）';
+        }
+
+        createPieChart(marketCanvas, viewData.primaryDistribution);
         const marketLegend = contentContainer.querySelector('#market-legend');
-        if (marketLegend) marketLegend.innerHTML = createChartLegend(latestByMarket);
+        if (marketLegend) marketLegend.innerHTML = createChartLegend(viewData.primaryDistribution);
 
-        createPieChart(assetCanvas, latestTop10Assets);
+        createPieChart(assetCanvas, viewData.holdingDistribution);
         const assetLegend = contentContainer.querySelector('#asset-legend');
-        if (assetLegend) assetLegend.innerHTML = createChartLegend(latestTop10Assets);
+        if (assetLegend) assetLegend.innerHTML = createChartLegend(viewData.holdingDistribution);
+
+        tbodyEl.innerHTML = viewData.detailRows.map(row => {
+            const pct = totalCNY > 0 ? (row.valueCNY / totalCNY) * 100 : 0;
+            const subHint = row.isMergedCash && row.accounts?.length > 1
+                ? `<div class="text-xs text-secondary mt-1">含 ${row.accounts.join('、')}</div>`
+                : (isAccountMode
+                    ? `<div class="text-xs text-secondary mt-1">账户: ${row.accountName}</div>`
+                    : (row.accountName ? `<div class="text-xs text-secondary mt-1">${row.accountName}</div>` : ''));
+
+            return `
+              <tr>
+                <td>
+                  <div class="font-medium">${row.displayName}</div>
+                  ${subHint}
+                </td>
+                <td><span class="badge badge-${getMarketBadgeColor(row.market)}">${row.market}</span></td>
+                <td class="text-right font-mono">${formatCurrency(row.valueCNY, 'CNY')}</td>
+                <td class="text-right">
+                  <div class="ratio-cell">
+                    <div class="ratio-bar">
+                      <div class="ratio-bar-fill" style="width: ${Math.min(100, pct)}%"></div>
+                    </div>
+                    <span class="font-mono" style="min-width: 46px;">${pct.toFixed(1)}%</span>
+                  </div>
+                </td>
+              </tr>
+            `;
+        }).join('');
     };
 
     /**
@@ -273,7 +415,7 @@ export async function renderDashboard(container) {
     activeThemeChangedHandler = () => {
         if (container.isConnected) {
             renderTrendSection();
-            renderPieSection();
+            renderDistributionSection();
         }
     };
     window.addEventListener('app:theme-changed', activeThemeChangedHandler);
@@ -300,16 +442,8 @@ export async function renderDashboard(container) {
             return;
         }
 
-        const { totalCNY, byMarket, byAsset, riskMetrics } = await calculateAssetData(latestAssets);
+        const { totalCNY, byMarket, riskMetrics } = await calculateAssetData(latestAssets);
         latestTotals = { totalCNY, byMarket, assetCount: latestAssets.length };
-        latestByMarket = byMarket;
-
-        const top10Assets = {};
-        const sortedAssets = Object.entries(byAsset).sort((a, b) => b[1] - a[1]).slice(0, 10);
-        sortedAssets.forEach(([name, value]) => {
-            top10Assets[name] = value;
-        });
-        latestTop10Assets = top10Assets;
 
         // 今日尚无快照时自动补记一条
         const todayKey = getLocalDateKey();
@@ -373,7 +507,7 @@ export async function renderDashboard(container) {
             <div class="progress-track">
               <div class="progress-fill safe" style="width: ${Math.min(100, Number(safePct))}%"></div>
             </div>
-            <span class="metric-tile-sub">现金 + 国债</span>
+            <span class="metric-tile-sub">现金 + 国债 / 短债ETF</span>
           </div>
         </div>
       </div>
@@ -381,120 +515,127 @@ export async function renderDashboard(container) {
       <!-- Risk Alerts -->
       <div id="risk-alerts" class="mb-6"></div>
 
-      <!-- 全宽双走势图卡片 -->
-      <div class="flex flex-col gap-5 mb-6">
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h3 class="card-title">总资产走势</h3>
-              <p class="card-subtitle">按日记录的净资产历史曲线，支持悬浮查看当日收益与净转入</p>
-            </div>
-            <div class="trend-controls">
-              <div class="segmented-control">
-                <button type="button" class="segmented-btn" data-trend-range="30d">近30天</button>
-                <button type="button" class="segmented-btn" data-trend-range="90d">近90天</button>
-                <button type="button" class="segmented-btn" data-trend-range="1y">近1年</button>
-                <button type="button" class="segmented-btn" data-trend-range="all">全部</button>
-              </div>
-            </div>
-          </div>
-          <div id="asset-trend-body"></div>
+      <!-- 布局调整提示栏 -->
+      <div id="layout-edit-banner" class="layout-edit-banner hidden mb-4">
+        <div class="text-sm">
+          <strong>板块排序模式</strong>：电脑端可直接拖拽板块卡片，手机端可点击「↑ 上移 / ↓ 下移」，调整后会自动同步云端。
         </div>
-
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h3 class="card-title">收益走势</h3>
-              <p class="card-subtitle">按日 / 月 / 年聚合表现，已自动剔除本金净转入（红涨绿跌）</p>
-            </div>
-            <div class="trend-controls">
-              <div class="segmented-control">
-                <button type="button" class="segmented-btn" data-profit-period="day">日</button>
-                <button type="button" class="segmented-btn" data-profit-period="month">月</button>
-                <button type="button" class="segmented-btn" data-profit-period="year">年</button>
-              </div>
-              <div class="segmented-control">
-                <button type="button" class="segmented-btn" data-profit-metric="amount">收益额</button>
-                <button type="button" class="segmented-btn" data-profit-metric="percent">收益率</button>
-              </div>
-            </div>
-          </div>
-          <div id="profit-trend-body"></div>
-        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="reset-layout-btn">恢复默认</button>
       </div>
 
-      <!-- 配置分布饼图 -->
-      <div class="grid-charts">
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h3 class="card-title">市场分布</h3>
-              <p class="card-subtitle">跨市场敞口配置比例</p>
+      <!-- 可自定义顺序的核心板块容器 -->
+      <div id="dashboard-sections" class="dashboard-sections">
+        <section class="dashboard-section" data-section-id="assetTrend">
+          ${buildSectionOrderBarHtml('assetTrend')}
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">总资产走势</h3>
+                <p class="card-subtitle">按日记录的净资产历史曲线，支持悬浮查看当日收益与净转入</p>
+              </div>
+              <div class="trend-controls">
+                <div class="segmented-control">
+                  <button type="button" class="segmented-btn" data-trend-range="30d">近30天</button>
+                  <button type="button" class="segmented-btn" data-trend-range="90d">近90天</button>
+                  <button type="button" class="segmented-btn" data-trend-range="1y">近1年</button>
+                  <button type="button" class="segmented-btn" data-trend-range="all">全部</button>
+                </div>
+              </div>
+            </div>
+            <div id="asset-trend-body"></div>
+          </div>
+        </section>
+
+        <section class="dashboard-section" data-section-id="profitTrend">
+          ${buildSectionOrderBarHtml('profitTrend')}
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">收益走势</h3>
+                <p class="card-subtitle">按日 / 月 / 年聚合表现，已自动剔除本金净转入（红涨绿跌）</p>
+              </div>
+              <div class="trend-controls">
+                <div class="segmented-control">
+                  <button type="button" class="segmented-btn" data-profit-period="day">日</button>
+                  <button type="button" class="segmented-btn" data-profit-period="month">月</button>
+                  <button type="button" class="segmented-btn" data-profit-period="year">年</button>
+                </div>
+                <div class="segmented-control">
+                  <button type="button" class="segmented-btn" data-profit-metric="amount">收益额</button>
+                  <button type="button" class="segmented-btn" data-profit-metric="percent">收益率</button>
+                </div>
+              </div>
+            </div>
+            <div id="profit-trend-body"></div>
+          </div>
+        </section>
+
+        <section class="dashboard-section" data-section-id="distribution">
+          ${buildSectionOrderBarHtml('distribution')}
+          <!-- 分布视角切换 -->
+          <div class="flex justify-between items-center mb-4" style="flex-wrap: wrap; gap: 12px;">
+            <div class="segmented-control">
+              <button type="button" class="segmented-btn" data-dashboard-group="market">按市场分类（现金合并）</button>
+              <button type="button" class="segmented-btn" data-dashboard-group="account">按证券账户分类（各账户现金分开）</button>
+            </div>
+            <span class="text-xs text-secondary">切换分类视角查看跨市场分布或各证券账户独立资金</span>
+          </div>
+
+          <!-- 配置分布饼图 -->
+          <div class="grid-charts">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title" id="primary-dist-title">市场分布</h3>
+                  <p class="card-subtitle" id="primary-dist-subtitle">跨市场敞口配置比例</p>
+                </div>
+              </div>
+              <div class="chart-container">
+                <canvas id="market-chart"></canvas>
+              </div>
+              <div class="chart-legend" id="market-legend"></div>
+            </div>
+            
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title" id="holding-dist-title">持仓分布 (Top 10)</h3>
+                  <p class="card-subtitle" id="holding-dist-subtitle">前十大重仓资产权重</p>
+                </div>
+              </div>
+              <div class="chart-container">
+                <canvas id="asset-chart"></canvas>
+              </div>
+              <div class="chart-legend" id="asset-legend"></div>
             </div>
           </div>
-          <div class="chart-container">
-            <canvas id="market-chart"></canvas>
-          </div>
-          <div class="chart-legend" id="market-legend"></div>
-        </div>
-        
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h3 class="card-title">持仓分布 (Top 10)</h3>
-              <p class="card-subtitle">前十大重仓资产权重</p>
+        </section>
+
+        <section class="dashboard-section" data-section-id="topHoldings">
+          ${buildSectionOrderBarHtml('topHoldings')}
+          <!-- 持仓明细 -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">重点持仓明细</h3>
+                <p class="card-subtitle" id="detail-table-subtitle">按人民币折算市值降序排列（展示前 10 项）</p>
+              </div>
             </div>
-          </div>
-          <div class="chart-container">
-            <canvas id="asset-chart"></canvas>
-          </div>
-          <div class="chart-legend" id="asset-legend"></div>
-        </div>
-      </div>
-      
-      <!-- 持仓明细 -->
-      <div class="card mt-6">
-        <div class="card-header">
-          <div>
-            <h3 class="card-title">重点持仓明细</h3>
-            <p class="card-subtitle">按人民币折算市值降序排列（展示前 10 项）</p>
-          </div>
-        </div>
-        <div class="table-container">
-          <table class="table">
-            <thead>
-              <tr>
-                <th>资产名称</th>
-                <th>市场</th>
-                <th class="text-right">市值 (CNY)</th>
-                <th class="text-right">仓位占比</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${latestAssets
-                .sort((a, b) => b.valueCNY - a.valueCNY)
-                .slice(0, 10)
-                .map(asset => {
-                    const pct = totalCNY > 0 ? (asset.valueCNY / totalCNY) * 100 : 0;
-                    return `
+            <div class="table-container">
+              <table class="table">
+                <thead>
                   <tr>
-                    <td class="font-medium">${decodeUnicodeEscapes(asset.name)}</td>
-                    <td><span class="badge badge-${getMarketBadgeColor(asset.market)}">${asset.market}</span></td>
-                    <td class="text-right font-mono">${formatCurrency(asset.valueCNY, 'CNY')}</td>
-                    <td class="text-right">
-                      <div class="ratio-cell">
-                        <div class="ratio-bar">
-                          <div class="ratio-bar-fill" style="width: ${Math.min(100, pct)}%"></div>
-                        </div>
-                        <span class="font-mono" style="min-width: 46px;">${pct.toFixed(1)}%</span>
-                      </div>
-                    </td>
+                    <th>资产名称</th>
+                    <th>市场</th>
+                    <th class="text-right">市值 (CNY)</th>
+                    <th class="text-right">仓位占比</th>
                   </tr>
-                `;
-                }).join('')}
-            </tbody>
-          </table>
-        </div>
+                </thead>
+                <tbody id="top-holdings-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
       </div>
     `;
 
@@ -519,6 +660,13 @@ export async function renderDashboard(container) {
             });
         });
 
+        contentContainer.querySelectorAll('[data-dashboard-group]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                dashboardState.groupMode = btn.dataset.dashboardGroup || 'market';
+                renderDistributionSection();
+            });
+        });
+
         contentContainer.querySelector('#manage-snapshots-btn')?.addEventListener('click', () => {
             requireUnlock(() => showSnapshotManagerModal(latestTotals, latestSnapshots));
         });
@@ -527,9 +675,75 @@ export async function renderDashboard(container) {
             window.dispatchEvent(new CustomEvent('navigate', { detail: 'assets' }));
         });
 
+        // 板块排序按钮与恢复默认
+        contentContainer.querySelector('#reset-layout-btn')?.addEventListener('click', () => {
+            persistSectionOrder(DEFAULT_DASHBOARD_SECTION_ORDER);
+        });
+
+        contentContainer.querySelectorAll('.section-move-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const secId = btn.dataset.moveSection;
+                const dir = btn.dataset.moveDir;
+                persistSectionOrder(moveSection(dashboardState.sectionOrder, secId, dir));
+            });
+        });
+
+        // 电脑端拖拽排序事件绑定
+        const sectionsWrap = contentContainer.querySelector('#dashboard-sections');
+        if (sectionsWrap) {
+            let draggingId = null;
+
+            sectionsWrap.querySelectorAll('.dashboard-section').forEach(secEl => {
+                secEl.addEventListener('dragstart', (e) => {
+                    if (!dashboardState.layoutEditMode) {
+                        e.preventDefault();
+                        return;
+                    }
+                    draggingId = secEl.dataset.sectionId;
+                    secEl.classList.add('is-dragging');
+                    if (e.dataTransfer) {
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', draggingId || '');
+                    }
+                });
+
+                secEl.addEventListener('dragover', (e) => {
+                    if (!dashboardState.layoutEditMode || !draggingId) return;
+                    const targetId = secEl.dataset.sectionId;
+                    if (!targetId || targetId === draggingId) return;
+                    e.preventDefault();
+                    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+                    secEl.classList.add('drag-over');
+                });
+
+                secEl.addEventListener('dragleave', () => {
+                    secEl.classList.remove('drag-over');
+                });
+
+                secEl.addEventListener('drop', (e) => {
+                    if (!dashboardState.layoutEditMode) return;
+                    e.preventDefault();
+                    secEl.classList.remove('drag-over');
+                    const sourceId = draggingId || e.dataTransfer?.getData('text/plain');
+                    const targetId = secEl.dataset.sectionId;
+                    if (sourceId && targetId && sourceId !== targetId) {
+                        persistSectionOrder(reorderSection(dashboardState.sectionOrder, sourceId, targetId));
+                    }
+                });
+
+                secEl.addEventListener('dragend', () => {
+                    draggingId = null;
+                    sectionsWrap.querySelectorAll('.dashboard-section').forEach(el => {
+                        el.classList.remove('is-dragging', 'drag-over');
+                    });
+                });
+            });
+        }
+
         renderRiskAlerts(contentContainer.querySelector('#risk-alerts'), riskMetrics);
         renderTrendSection();
-        renderPieSection();
+        renderDistributionSection();
+        applySectionOrderToDom();
     };
 
     const renderError = (error) => {
@@ -543,10 +757,12 @@ export async function renderDashboard(container) {
     };
 
     try {
-        const [assets, snapshots] = await Promise.all([
+        const [assets, snapshots, cloudOrder] = await Promise.all([
             assetService.getAll(),
-            snapshotService.getAll().catch(() => [])
+            snapshotService.getAll().catch(() => []),
+            cloudSettingsService.getDashboardSectionOrder().catch(() => dashboardState.sectionOrder)
         ]);
+        dashboardState.sectionOrder = normalizeSectionOrder(cloudOrder);
         latestSnapshots = snapshots;
         await renderWithAssets(assets);
     } catch (error) {
@@ -573,7 +789,10 @@ export async function renderDashboard(container) {
 async function calculateAssetData(assets) {
     let totalCNY = 0;
     const byMarket = {};
-    const byAsset = {};
+    const nonCashByAsset = {};
+
+    const riskAssets = ['A股', '美股', '港股'];
+    const safeAssets = ['现金', '国债'];
 
     for (const asset of assets) {
         const value = asset.quantity * asset.price;
@@ -581,12 +800,13 @@ async function calculateAssetData(assets) {
         asset.valueCNY = valueCNY;
 
         totalCNY += valueCNY;
-        byMarket[asset.market] = (byMarket[asset.market] || 0) + valueCNY;
-        byAsset[decodeUnicodeEscapes(asset.name)] = (byAsset[decodeUnicodeEscapes(asset.name)] || 0) + valueCNY;
+        const effectiveMarket = isCashAsset(asset) ? '现金' : (asset.market || '其他');
+        byMarket[effectiveMarket] = (byMarket[effectiveMarket] || 0) + valueCNY;
+        if (!safeAssets.includes(effectiveMarket)) {
+            const assetName = decodeUnicodeEscapes(asset.name);
+            nonCashByAsset[assetName] = (nonCashByAsset[assetName] || 0) + valueCNY;
+        }
     }
-
-    const riskAssets = ['A股', '美股', '港股'];
-    const safeAssets = ['现金', '国债'];
 
     let riskTotal = 0;
     let safeTotal = 0;
@@ -601,7 +821,7 @@ async function calculateAssetData(assets) {
 
     const concentrationRisks = [];
 
-    for (const [name, value] of Object.entries(byAsset)) {
+    for (const [name, value] of Object.entries(nonCashByAsset)) {
         const ratio = totalCNY > 0 ? value / totalCNY : 0;
         if (ratio > RISK_THRESHOLDS.singleAsset) {
             concentrationRisks.push({
@@ -614,6 +834,7 @@ async function calculateAssetData(assets) {
     }
 
     for (const [market, value] of Object.entries(byMarket)) {
+        if (safeAssets.includes(market)) continue;
         const ratio = totalCNY > 0 ? value / totalCNY : 0;
         if (ratio > RISK_THRESHOLDS.singleMarket) {
             concentrationRisks.push({
@@ -631,7 +852,7 @@ async function calculateAssetData(assets) {
         concentrationRisks
     };
 
-    return { totalCNY, byMarket, byAsset, riskMetrics };
+    return { totalCNY, byMarket, byAsset: nonCashByAsset, riskMetrics };
 }
 
 /**

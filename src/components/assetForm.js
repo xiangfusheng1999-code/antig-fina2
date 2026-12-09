@@ -4,7 +4,7 @@
 import { assetService } from '../db/database.js';
 import { icons } from './navbar.js';
 import { searchStocks, getStockQuote, decodeUnicodeEscapes } from '../services/stockApi.js';
-import { PRESET_ACCOUNTS, DEFAULT_ACCOUNT, normalizeAccountName } from '../services/accountSyncService.js';
+import { PRESET_ACCOUNTS, DEFAULT_ACCOUNT, normalizeAccountName, isBondCashEtfSymbol } from '../services/accountSyncService.js';
 
 const MARKETS = ['A股', '美股', '港股', '现金', '国债'];
 const CURRENCIES = {
@@ -206,16 +206,20 @@ export function createAssetFormModal(asset = null, onSave = null) {
     resultsContainer.innerHTML = '';
   };
 
-  // Handle stock selection
+  /**
+   * @brief 选中股票联想条目并自动填充市场、币种、类型及实时报价（短债/货基 ETF 自动归入国债）
+   * @param {Object} stock 联想搜索选中的股票对象
+   */
   const selectStock = async (stock) => {
     selectedStock = stock;
     nameInput.value = `${stock.symbol} - ${stock.name}`;
     hideDropdown();
 
-    // Update form fields based on stock
-    marketSelect.value = stock.market;
+    const isBondCashEtf = isBondCashEtfSymbol(stock.symbol);
+    marketSelect.value = isBondCashEtf ? '国债' : stock.market;
     currencySelect.value = stock.currency;
-    typeInput.value = '股票';
+    typeInput.value = isBondCashEtf ? '短债ETF' : '股票';
+    updateUIForMarketType();
 
     // Show stock info
     stockSymbol.textContent = stock.symbol;
@@ -293,25 +297,45 @@ export function createAssetFormModal(asset = null, onSave = null) {
     }
   }, 300);
 
+  /**
+   * @brief 判断当前是否处于带交易代码且可刷新的国债/短债 ETF 状态
+   * @return {boolean} 是否为带证券代码的国债/短债 ETF
+   */
+  const hasTickerBondState = () => (
+    marketSelect.value === '国债' && Boolean(selectedStock?.symbol || asset?.symbol)
+  );
+
   // Check if current market is non-stock type
   const isNonStockMarket = () => NON_STOCK_MARKETS.includes(marketSelect.value);
 
-  // Update UI based on market type
+  /**
+   * @brief 根据当前选择的市场更新联想搜索、价格刷新按钮及占位提示状态
+   */
   const updateUIForMarketType = () => {
+    const activeSymbol = selectedStock?.symbol || (isEdit ? asset?.symbol : null);
     if (isNonStockMarket()) {
-      // 非股票市场：隐藏搜索相关UI，更新placeholder
       hideDropdown();
-      stockInfo.classList.add('hidden');
-      refreshPriceBtn.classList.add('hidden');
-      nameInput.placeholder = '输入资产名称，如：银行存款、工资、储蓄等';
-      overlay.querySelector('.form-label span')?.remove(); // 移除搜索提示
-      // 对于现金，单价默认为1
-      if (marketSelect.value === '现金' && !priceInput.value) {
-        priceInput.value = '1';
+      if (hasTickerBondState() && activeSymbol) {
+        stockSymbol.textContent = activeSymbol;
+        stockInfo.classList.remove('hidden');
+        refreshPriceBtn.classList.remove('hidden');
+        nameInput.placeholder = '输入短债/货基 ETF 名称或国债名称，如：SGOV、511880.SS';
+      } else {
+        stockInfo.classList.add('hidden');
+        refreshPriceBtn.classList.add('hidden');
+        nameInput.placeholder = '输入资产名称，如：银行存款、工资、储蓄等';
+        overlay.querySelector('.form-label span')?.remove();
+        if (marketSelect.value === '现金' && !priceInput.value) {
+          priceInput.value = '1';
+        }
       }
     } else {
-      // 股票市场：显示搜索相关提示
       nameInput.placeholder = '输入股票名称或代码搜索，如：茅台、AAPL、腾讯';
+      if (activeSymbol) {
+        stockSymbol.textContent = activeSymbol;
+        stockInfo.classList.remove('hidden');
+        refreshPriceBtn.classList.remove('hidden');
+      }
     }
   };
 
@@ -349,29 +373,32 @@ export function createAssetFormModal(asset = null, onSave = null) {
 
   // Refresh price button
   refreshPriceBtn.addEventListener('click', async () => {
-    if (selectedStock) {
-      await fetchAndSetPrice(selectedStock.symbol);
+    const targetSymbol = selectedStock?.symbol || (isEdit ? asset?.symbol : null);
+    if (targetSymbol) {
+      await fetchAndSetPrice(targetSymbol);
     }
   });
 
   // Auto-select currency based on market and update UI
   marketSelect.addEventListener('change', (e) => {
     const market = e.target.value;
+    const preserveSymbolCurrency = Boolean(selectedStock || (isEdit && asset?.symbol));
 
-    // 更新币种
-    if (!selectedStock && CURRENCIES[market]) {
+    // 更新币种（若已有明确交易代码选定标的或编辑带代码资产，不强制覆盖原币种）
+    if (!preserveSymbolCurrency && CURRENCIES[market]) {
       currencySelect.value = CURRENCIES[market];
     }
 
-    // 更新UI（隐藏/显示股票搜索相关元素）
-    updateUIForMarketType();
-
-    // 如果是非股票市场，清空之前的股票选择
-    if (isNonStockMarket()) {
+    // 切换为现金或非白名单标的切入非股票市场时，清理股票选中态
+    const activeSymbol = selectedStock?.symbol || (isEdit ? asset?.symbol : null);
+    if (market === '现金' || (isNonStockMarket() && !isBondCashEtfSymbol(activeSymbol))) {
       selectedStock = null;
       stockInfo.classList.add('hidden');
       refreshPriceBtn.classList.add('hidden');
     }
+
+    // 更新UI（隐藏/显示股票搜索相关元素）
+    updateUIForMarketType();
   });
 
   // 初始化UI状态（根据默认选择的市场）
