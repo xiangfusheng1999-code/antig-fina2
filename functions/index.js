@@ -353,7 +353,7 @@ exports.dailyAssetSnapshot = onSchedule({
     const market = asset.market || '其他';
     const currency = asset.currency || 'CNY';
 
-    if (asset.symbol && !['现金', '国债'].includes(market)) {
+    if (asset.symbol) {
       if (stockIndex > 0) {
         await new Promise(resolve => setTimeout(resolve, 250));
       }

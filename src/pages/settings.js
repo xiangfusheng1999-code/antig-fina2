@@ -1,9 +1,11 @@
 /**
- * Settings Page
+ * @file settings.js
+ * @brief 系统设置页面：实时汇率、AI 截图识别云端配置、数据备份与恢复
  */
-import { assetService, exchangeRateService } from '../db/database.js';
+import { assetService, exchangeRateService, cloudSettingsService } from '../db/database.js';
 import { refreshExchangeRates, getExchangeRates, formatCurrency } from '../services/exchangeRate.js';
 import { downloadSampleCSV } from '../services/csvParser.js';
+import { testGeminiApiKey } from '../services/accountSyncService.js';
 import { icons } from '../components/navbar.js';
 import { requireUnlock } from '../components/unlockDialog.js';
 import { snapshotService } from '../services/snapshotService.js';
@@ -96,6 +98,7 @@ export async function renderSettings(container, options = {}) {
   const rates = await getExchangeRates();
   const cachedRates = await exchangeRateService.getAll();
   const assets = await assetService.getAll();
+  const cloudGeminiKey = await cloudSettingsService.getGeminiApiKey().catch(() => '');
   const iconsLocal = {
     refresh: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>',
     download: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>',
@@ -176,6 +179,43 @@ export async function renderSettings(container, options = {}) {
             </div>
           </div>
           
+          <!-- Cloud AI Key Settings -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">AI 截图识别配置</h3>
+                <p class="card-subtitle">云端保存 Google AI Studio API Key，电脑与手机共享</p>
+              </div>
+              <span class="badge ${cloudGeminiKey ? 'badge-success' : 'badge-warning'}" id="gemini-config-badge">
+                ${cloudGeminiKey ? '云端已配置' : '未配置'}
+              </span>
+            </div>
+            <div class="flex flex-col gap-4">
+              <div id="gemini-key-feedback" class="hidden"></div>
+              <div class="form-group">
+                <label class="form-label" for="gemini-api-key-input">Google AI Studio API Key</label>
+                <div class="flex gap-2">
+                  <input
+                    type="password"
+                    class="form-input flex-1"
+                    id="gemini-api-key-input"
+                    value="${cloudGeminiKey}"
+                    placeholder="粘贴 AIza... 或 AQ.... 开头的 Key"
+                    autocomplete="off"
+                  >
+                  <button type="button" class="btn btn-secondary btn-sm" id="toggle-gemini-key-vis">显示</button>
+                </div>
+              </div>
+              <div class="flex gap-2">
+                <button type="button" class="btn btn-primary flex-1" id="save-gemini-key">保存到云端</button>
+                <button type="button" class="btn btn-secondary" id="test-gemini-key">测试连通性</button>
+              </div>
+              <div class="text-xs text-secondary">
+                提示：保存后会同步至 Firestore 云端，手机浏览器打开「智能同步」即可直接粘贴截图识别持仓。
+              </div>
+            </div>
+          </div>
+
           <!-- Data Backup -->
           <div class="card">
             <div class="card-header">
@@ -491,5 +531,67 @@ export async function renderSettings(container, options = {}) {
         }
       }
     });
+  });
+
+  // Toggle Gemini Key visibility
+  const geminiKeyInput = container.querySelector('#gemini-api-key-input');
+  const geminiFeedbackEl = container.querySelector('#gemini-key-feedback');
+  const geminiBadgeEl = container.querySelector('#gemini-config-badge');
+
+  const showGeminiFeedback = (msg, type = 'primary') => {
+    if (!geminiFeedbackEl) return;
+    geminiFeedbackEl.className = `alert alert-${type}`;
+    geminiFeedbackEl.textContent = msg;
+    geminiFeedbackEl.classList.remove('hidden');
+  };
+
+  container.querySelector('#toggle-gemini-key-vis')?.addEventListener('click', (e) => {
+    if (!geminiKeyInput) return;
+    const isPassword = geminiKeyInput.type === 'password';
+    geminiKeyInput.type = isPassword ? 'text' : 'password';
+    e.currentTarget.textContent = isPassword ? '隐藏' : '显示';
+  });
+
+  // Save Gemini API Key to cloud
+  container.querySelector('#save-gemini-key')?.addEventListener('click', () => {
+    requireUnlock(async () => {
+      const btn = container.querySelector('#save-gemini-key');
+      const nextKey = geminiKeyInput?.value?.trim() || '';
+      btn.disabled = true;
+      btn.textContent = '保存中...';
+      try {
+        await cloudSettingsService.setGeminiApiKey(nextKey);
+        if (geminiBadgeEl) {
+          geminiBadgeEl.className = `badge ${nextKey ? 'badge-success' : 'badge-warning'}`;
+          geminiBadgeEl.textContent = nextKey ? '云端已配置' : '未配置';
+        }
+        showGeminiFeedback(
+          nextKey ? 'API Key 已保存到云端 Firestore，手机端可直接使用。' : '已清空云端 API Key。',
+          'success'
+        );
+      } catch (error) {
+        showGeminiFeedback(`保存失败: ${error.message}`, 'danger');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '保存到云端';
+      }
+    });
+  });
+
+  // Test Gemini API Key connectivity
+  container.querySelector('#test-gemini-key')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const nextKey = geminiKeyInput?.value?.trim() || '';
+    btn.disabled = true;
+    btn.textContent = '测试中...';
+    try {
+      const result = await testGeminiApiKey(nextKey);
+      showGeminiFeedback(result.message, result.ok ? 'success' : 'warning');
+    } catch (error) {
+      showGeminiFeedback(`连通性检测失败: ${error.message}`, 'danger');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '测试连通性';
+    }
   });
 }

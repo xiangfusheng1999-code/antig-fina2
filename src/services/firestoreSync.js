@@ -1,6 +1,7 @@
 /**
- * Firestore Sync Service
- * 公共资产数据：所有人可读写
+ * @file firestoreSync.js
+ * @brief Firestore 公共资产与云端设置同步服务
+ * @details 负责 assets 集合 CRUD、实时订阅，以及 app_settings/global 云端配置持久化
  */
 import {
     collection,
@@ -8,6 +9,7 @@ import {
     getDocs,
     getDoc,
     addDoc,
+    setDoc,
     updateDoc,
     deleteDoc,
     writeBatch,
@@ -19,6 +21,8 @@ import {
 import { db } from './firebase.js';
 
 const ASSETS_COLLECTION = 'assets';
+const SETTINGS_COLLECTION = 'app_settings';
+const GLOBAL_SETTINGS_DOC = 'global';
 const BATCH_LIMIT = 450;
 
 function getAssetsCollection() {
@@ -200,6 +204,71 @@ export const firestoreAssetService = {
         }, (error) => {
             console.error('Firestore subscription error:', error);
         });
+    }
+};
+
+/**
+ * @brief 获取全局云端设置文档引用
+ * @return {import('firebase/firestore').DocumentReference} 文档引用
+ */
+function getGlobalSettingsDocRef() {
+    return doc(db, SETTINGS_COLLECTION, GLOBAL_SETTINGS_DOC);
+}
+
+/**
+ * @brief Firestore 全局云端设置服务（电脑/手机跨端共享）
+ */
+export const firestoreSettingsService = {
+    /**
+     * @brief 读取全部全局云端配置
+     * @return {Promise<Object>} 配置键值对象
+     */
+    async getAll() {
+        try {
+            const docSnap = await getDoc(getGlobalSettingsDocRef());
+            return docSnap.exists() ? { ...docSnap.data() } : {};
+        } catch (error) {
+            console.error('Firestore settings getAll error:', error);
+            throw error;
+        }
+    },
+
+    /**
+     * @brief 读取指定配置项
+     * @param {string} key 配置键名
+     * @return {Promise<*>} 配置值或 null
+     */
+    async get(key) {
+        const all = await this.getAll();
+        return key in all ? all[key] : null;
+    },
+
+    /**
+     * @brief 保存单个全局配置项到云端（合并更新）
+     * @param {string} key 配置键名
+     * @param {*} value 配置值
+     * @return {Promise<boolean>} 是否成功
+     */
+    async set(key, value) {
+        return await this.setAll({ [key]: value });
+    },
+
+    /**
+     * @brief 批量合并保存全局配置到云端
+     * @param {Object} partial 待写入的配置键值对
+     * @return {Promise<boolean>} 是否成功
+     */
+    async setAll(partial = {}) {
+        try {
+            await setDoc(getGlobalSettingsDocRef(), {
+                ...partial,
+                updatedAt: serverTimestamp()
+            }, { merge: true });
+            return true;
+        } catch (error) {
+            console.error('Firestore settings setAll error:', error);
+            throw error;
+        }
     }
 };
 

@@ -5,7 +5,7 @@
  */
 import Papa from 'papaparse';
 import { assetService } from '../db/database.js';
-import { normalizeAccountName } from './accountSyncService.js';
+import { normalizeAccountName, isBondCashEtfSymbol } from './accountSyncService.js';
 
 // Expected CSV columns mapping
 const COLUMN_MAPPING = {
@@ -53,6 +53,9 @@ const MARKET_MAPPING = {
     'hk-stock': '港股',
     '现金': '现金',
     'cash': '现金',
+    '现金等价物': '现金',
+    'cash equivalent': '现金',
+    'cash_equivalent': '现金',
     '国债': '国债',
     'bond': '国债',
     'bonds': '国债'
@@ -180,17 +183,20 @@ export function parseCSV(file) {
                     }
 
                     const normalizedMarket = normalizeMarket(mappedRow.market);
+                    const parsedSymbol = normalizeSymbol(
+                        mappedRow.symbol || extractSymbolFromName(mappedRow.name),
+                        normalizedMarket
+                    );
+                    const isBondCashEtf = isBondCashEtfSymbol(parsedSymbol);
+                    const rawType = mappedRow.type?.trim();
                     const asset = {
                         name: mappedRow.name?.trim() || '',
-                        market: normalizedMarket,
-                        type: mappedRow.type?.trim() || '股票',
+                        market: isBondCashEtf ? '国债' : normalizedMarket,
+                        type: isBondCashEtf && (!rawType || rawType === '股票') ? '短债ETF' : (rawType || '股票'),
                         quantity: parseFloat(mappedRow.quantity) || 0,
                         price: parseFloat(mappedRow.price) || 0,
                         currency: normalizeCurrency(mappedRow.currency),
-                        symbol: normalizeSymbol(
-                            mappedRow.symbol || extractSymbolFromName(mappedRow.name),
-                            normalizedMarket
-                        ),
+                        symbol: parsedSymbol,
                         account: normalizeAccountName(mappedRow.account)
                     };
 

@@ -1,9 +1,9 @@
 /**
  * @file smartSyncModal.js
  * @brief 智能持仓同步弹窗组件
- * @details 支持三种极简同步方式（截图 AI 识别、文本快录、IBKR Flex 一键拉取）及按所属账户 Diff 局部覆盖
+ * @details 支持三种同步方式（截图 AI 识别、文本快录、IBKR Flex 一键拉取）、多券商自动识别及按所属账户 Diff 局部覆盖
  */
-import { assetService } from '../db/database.js';
+import { assetService, cloudSettingsService } from '../db/database.js';
 import { formatCurrency } from '../services/exchangeRate.js';
 import { icons } from './navbar.js';
 import {
@@ -15,6 +15,7 @@ import {
     diagnoseIbkrFlexXml,
     parseHoldingsFromImages,
     computeAccountDiff,
+    computeMultiAccountDiffs,
     applyAccountDiff
 } from '../services/accountSyncService.js';
 
@@ -65,8 +66,9 @@ export function showSmartSyncModal(onSynced = null) {
     let activeTab = 'image';
     let selectedFiles = [];
     let incomingItems = [];
-    let currentDiff = null;
+    let currentDiffs = [];
     let cachedExistingAssets = null;
+    let keyDirty = false;
 
     const overlay = document.createElement('div');
     overlay.className = 'modal-overlay';
@@ -106,8 +108,8 @@ export function showSmartSyncModal(onSynced = null) {
           <!-- Tab 1: 截图 AI 识别 -->
           <div id="sync-panel-image" class="flex flex-col gap-3">
             <div class="paste-dropzone" id="sync-paste-zone" tabindex="0">
-              <div class="font-medium text-sm">按 Ctrl+V 直接粘贴截图，或点击选择图片（支持多张）</div>
-              <div class="text-xs text-secondary mt-1">支持雪球、富途、长桥、东方财富、支付宝、银行 App 持仓截图</div>
+              <div class="font-medium text-sm">按 Ctrl+V 直接粘贴截图，或点击选择图片（支持一次多张）</div>
+              <div class="text-xs text-secondary mt-1">支持同花顺、东吴证券、平安证券、雪球、富途、长桥、东方财富、支付宝、银行 App 持仓截图</div>
               <label class="btn btn-secondary btn-sm btn-file-label mt-3">
                 ${icons.upload}
                 <span>选择截图文件</span>
@@ -115,12 +117,20 @@ export function showSmartSyncModal(onSynced = null) {
               </label>
             </div>
             <div id="sync-image-previews" class="image-preview-strip hidden"></div>
+            <label class="flex items-center gap-2 text-xs text-secondary" style="cursor: pointer;">
+              <input type="checkbox" id="sync-auto-detect-account" checked>
+              自动识别每张截图顶部的券商账户（一次上传多张不同券商截图时自动分账户更新）
+            </label>
             <div class="form-row" style="align-items: end;">
               <div class="form-group">
-                <label class="form-label" for="sync-gemini-key">Gemini API Key（仅存本地浏览器）</label>
-                <input type="password" class="form-input" id="sync-gemini-key" value="${savedKey}" placeholder="粘贴 AIza... 开头 Key（免费额度即可）">
+                <label class="form-label" for="sync-gemini-key">
+                  Google AI Studio API Key
+                  <span class="text-xs text-secondary" id="sync-gemini-status">${savedKey ? '（已缓存本地，正在校验云端...）' : '（未配置）'}</span>
+                </label>
+                <input type="password" class="form-input" id="sync-gemini-key" value="${savedKey}" placeholder="粘贴 AIza... 或 AQ.... 开头的 Key（电脑/手机云端同步）">
               </div>
-              <div class="flex justify-end">
+              <div class="flex justify-end gap-2">
+                <button type="button" class="btn btn-secondary" id="sync-save-key-btn">保存 Key 到云端</button>
                 <button type="button" class="btn btn-primary" id="sync-run-ai-btn">开始 AI 识别</button>
               </div>
             </div>
@@ -179,6 +189,7 @@ export function showSmartSyncModal(onSynced = null) {
                 <thead>
                   <tr>
                     <th>状态</th>
+                    <th>所属账户</th>
                     <th>资产名称 / 代码</th>
                     <th>市场</th>
                     <th class="text-right">新数量</th>
@@ -202,12 +213,34 @@ export function showSmartSyncModal(onSynced = null) {
 
     const feedbackEl = overlay.querySelector('#sync-feedback');
     const accountInput = overlay.querySelector('#sync-account-input');
+    const autoDetectChk = overlay.querySelector('#sync-auto-detect-account');
+    const geminiKeyInput = overlay.querySelector('#sync-gemini-key');
+    const geminiStatusEl = overlay.querySelector('#sync-gemini-status');
     const diffSection = overlay.querySelector('#sync-diff-section');
     const diffBadges = overlay.querySelector('#sync-diff-badges');
     const diffBody = overlay.querySelector('#sync-diff-body');
     const removeMissingChk = overlay.querySelector('#sync-remove-missing');
     const applyBtn = overlay.querySelector('#sync-apply-btn');
     const previewStrip = overlay.querySelector('#sync-image-previews');
+
+    geminiKeyInput.addEventListener('input', () => {
+        keyDirty = true;
+    });
+
+    // 异步拉取云端保存的 Gemini API Key（电脑与手机共享）
+    cloudSettingsService.getGeminiApiKey().then(cloudKey => {
+        if (!overlay.isConnected) return;
+        if (cloudKey && !keyDirty) {
+            geminiKeyInput.value = cloudKey;
+            geminiStatusEl.textContent = '（云端已同步，电脑/手机通用）';
+        } else if (!cloudKey && !geminiKeyInput.value.trim()) {
+            geminiStatusEl.textContent = '（未配置）';
+        }
+    }).catch(() => {
+        if (overlay.isConnected && savedKey) {
+            geminiStatusEl.textContent = '（使用本地缓存）';
+        }
+    });
 
     const closeModal = () => {
         overlay.classList.remove('active');
@@ -246,37 +279,50 @@ export function showSmartSyncModal(onSynced = null) {
     };
 
     /**
-     * @brief 刷新 Diff 预览表格
+     * @brief 刷新 Diff 预览表格（支持单账户与多账户混合预览）
      */
     const refreshDiffPreview = async () => {
         if (!cachedExistingAssets) {
             cachedExistingAssets = await assetService.getAll();
         }
-        const targetAccount = normalizeAccountName(accountInput.value);
-        currentDiff = computeAccountDiff(cachedExistingAssets, incomingItems, targetAccount);
+        const fallbackAccount = normalizeAccountName(accountInput.value);
+        const isMultiAuto = activeTab === 'image' && autoDetectChk?.checked;
+
+        currentDiffs = isMultiAuto
+            ? computeMultiAccountDiffs(cachedExistingAssets, incomingItems, fallbackAccount)
+            : [computeAccountDiff(cachedExistingAssets, incomingItems, fallbackAccount)];
+
+        const targetAccounts = currentDiffs.map(d => d.account);
+        const totalAdded = currentDiffs.reduce((s, d) => s + d.added.length, 0);
+        const totalUpdated = currentDiffs.reduce((s, d) => s + d.updated.length, 0);
+        const totalUnchanged = currentDiffs.reduce((s, d) => s + d.unchanged.length, 0);
+        const totalRemoved = currentDiffs.reduce((s, d) => s + d.removed.length, 0);
 
         diffSection.classList.remove('hidden');
         applyBtn.classList.remove('hidden');
-        applyBtn.textContent = `确认同步到「${targetAccount}」`;
+        applyBtn.textContent = targetAccounts.length > 1
+            ? `确认同步 ${targetAccounts.length} 个账户（${targetAccounts.join(' / ')}）`
+            : `确认同步到「${targetAccounts[0] || fallbackAccount}」`;
 
         diffBadges.innerHTML = `
-          <span class="badge badge-danger">新增 ${currentDiff.added.length}</span>
-          <span class="badge badge-warning">更新 ${currentDiff.updated.length}</span>
-          <span class="badge badge-success">未变 ${currentDiff.unchanged.length}</span>
-          <span class="badge badge-primary">待清仓 ${currentDiff.removed.length}</span>
+          <span class="badge badge-danger">新增 ${totalAdded}</span>
+          <span class="badge badge-warning">更新 ${totalUpdated}</span>
+          <span class="badge badge-success">未变 ${totalUnchanged}</span>
+          <span class="badge badge-primary">待清仓 ${totalRemoved}</span>
         `;
 
-        const rowsHtml = [
-            ...currentDiff.added.map((item, idx) => ({ status: '新增', badge: 'badge-danger', item, kind: 'added', idx, oldQty: null })),
-            ...currentDiff.updated.map(({ existing, incoming }, idx) => ({ status: '更新', badge: 'badge-warning', item: incoming, kind: 'updated', idx, oldQty: existing.quantity })),
-            ...currentDiff.unchanged.map(({ incoming }, idx) => ({ status: '未变', badge: 'badge-success', item: incoming, kind: 'unchanged', idx, oldQty: incoming.quantity })),
-            ...(removeMissingChk.checked
-                ? currentDiff.removed.map((item, idx) => ({ status: '清仓移除', badge: 'badge-primary', item, kind: 'removed', idx, oldQty: item.quantity }))
-                : [])
-        ];
+        const rowsHtml = [];
+        currentDiffs.forEach((diff, diffIdx) => {
+            diff.added.forEach((item, idx) => rowsHtml.push({ status: '新增', badge: 'badge-danger', account: diff.account, item, kind: 'added', diffIdx, idx, oldQty: null }));
+            diff.updated.forEach(({ existing, incoming }, idx) => rowsHtml.push({ status: '更新', badge: 'badge-warning', account: diff.account, item: incoming, kind: 'updated', diffIdx, idx, oldQty: existing.quantity }));
+            diff.unchanged.forEach(({ incoming }, idx) => rowsHtml.push({ status: '未变', badge: 'badge-success', account: diff.account, item: incoming, kind: 'unchanged', diffIdx, idx, oldQty: incoming.quantity }));
+            if (removeMissingChk.checked) {
+                diff.removed.forEach((item, idx) => rowsHtml.push({ status: '清仓移除', badge: 'badge-primary', account: diff.account, item, kind: 'removed', diffIdx, idx, oldQty: item.quantity }));
+            }
+        });
 
         if (rowsHtml.length === 0) {
-            diffBody.innerHTML = '<tr><td colspan="5" class="text-center text-secondary">未解析到有效持仓记录</td></tr>';
+            diffBody.innerHTML = '<tr><td colspan="6" class="text-center text-secondary">未解析到有效持仓记录</td></tr>';
             return;
         }
 
@@ -290,6 +336,7 @@ export function showSmartSyncModal(onSynced = null) {
             return `
               <tr>
                 <td><span class="badge ${row.badge}">${row.status}</span></td>
+                <td><span class="badge badge-primary">${row.account}</span></td>
                 <td>
                   <div class="font-medium">${row.item.name}</div>
                   ${subCode}
@@ -297,13 +344,13 @@ export function showSmartSyncModal(onSynced = null) {
                 <td><span class="text-xs">${row.item.market} (${row.item.currency})</span></td>
                 <td class="text-right">
                   ${isEditable
-                    ? `<input type="number" step="any" class="form-input diff-inline-input" data-edit-field="quantity" data-edit-kind="${row.kind}" data-edit-idx="${row.idx}" value="${row.item.quantity}">`
+                    ? `<input type="number" step="any" class="form-input diff-inline-input" data-diff-idx="${row.diffIdx}" data-edit-field="quantity" data-edit-kind="${row.kind}" data-edit-idx="${row.idx}" value="${row.item.quantity}">`
                     : `<span class="font-mono">${row.item.quantity}</span>`}
                   ${qtyHint}
                 </td>
                 <td class="text-right">
                   ${isEditable
-                    ? `<input type="number" step="any" class="form-input diff-inline-input" data-edit-field="price" data-edit-kind="${row.kind}" data-edit-idx="${row.idx}" value="${row.item.price}">`
+                    ? `<input type="number" step="any" class="form-input diff-inline-input" data-diff-idx="${row.diffIdx}" data-edit-field="price" data-edit-kind="${row.kind}" data-edit-idx="${row.idx}" value="${row.item.price}">`
                     : `<span class="font-mono">${formatCurrency(row.item.price, row.item.currency)}</span>`}
                 </td>
               </tr>
@@ -353,6 +400,11 @@ export function showSmartSyncModal(onSynced = null) {
             refreshDiffPreview();
         }
     });
+    autoDetectChk?.addEventListener('change', () => {
+        if (incomingItems.length > 0) {
+            refreshDiffPreview();
+        }
+    });
 
     // 支持直接粘贴截图（Ctrl+V）
     overlay.addEventListener('paste', (e) => {
@@ -389,23 +441,51 @@ export function showSmartSyncModal(onSynced = null) {
         renderImagePreviews();
     });
 
+    // 保存 API Key 到云端
+    overlay.querySelector('#sync-save-key-btn')?.addEventListener('click', async () => {
+        hideFeedback();
+        const apiKey = geminiKeyInput.value.trim();
+        const btn = overlay.querySelector('#sync-save-key-btn');
+        btn.disabled = true;
+        btn.textContent = '保存中...';
+        try {
+            await cloudSettingsService.setGeminiApiKey(apiKey);
+            keyDirty = false;
+            geminiStatusEl.textContent = apiKey ? '（云端已同步，电脑/手机通用）' : '（已清空）';
+            showFeedback(apiKey ? 'API Key 已保存到云端 Firestore，手机端打开即可直接使用' : '已清空云端 API Key', 'success');
+        } catch (err) {
+            showFeedback(`保存云端 Key 失败: ${err.message}`, 'danger');
+        } finally {
+            btn.disabled = false;
+            btn.textContent = '保存 Key 到云端';
+        }
+    });
+
     // AI 截图识别
     overlay.querySelector('#sync-run-ai-btn').addEventListener('click', async () => {
         hideFeedback();
-        const apiKey = overlay.querySelector('#sync-gemini-key').value.trim();
-        try {
-            localStorage.setItem(GEMINI_KEY_STORAGE, apiKey);
-        } catch (e) {
-            // 忽略存储异常
+        const apiKey = geminiKeyInput.value.trim();
+        if (apiKey) {
+            cloudSettingsService.setGeminiApiKey(apiKey)
+                .then(() => {
+                    if (overlay.isConnected) {
+                        geminiStatusEl.textContent = '（云端已同步，电脑/手机通用）';
+                    }
+                })
+                .catch(() => {});
         }
 
         const btn = overlay.querySelector('#sync-run-ai-btn');
         btn.disabled = true;
-        btn.textContent = 'AI 识别中...';
+        btn.textContent = 'AI 识别与代码匹配中...';
         try {
-            incomingItems = await parseHoldingsFromImages(selectedFiles, accountInput.value, apiKey);
+            incomingItems = await parseHoldingsFromImages(selectedFiles, accountInput.value, apiKey, {
+                autoDetectAccount: Boolean(autoDetectChk?.checked),
+                enrichSymbols: true
+            });
             await refreshDiffPreview();
-            showFeedback(`AI 成功识别 ${incomingItems.length} 项持仓，请确认下方 Diff 后同步`, 'success');
+            const detectedAccounts = [...new Set(incomingItems.map(i => i.account))];
+            showFeedback(`AI 成功识别 ${incomingItems.length} 项记录（涉及账户：${detectedAccounts.join('、')}），请确认下方 Diff 后同步`, 'success');
         } catch (err) {
             showFeedback(err.message, 'danger');
         } finally {
@@ -504,14 +584,16 @@ export function showSmartSyncModal(onSynced = null) {
     // Diff 表格内微调数量或单价
     diffBody.addEventListener('input', (e) => {
         const input = e.target.closest('.diff-inline-input');
-        if (!input || !currentDiff) return;
-        const { editField, editKind, editIdx } = input.dataset;
+        if (!input || currentDiffs.length === 0) return;
+        const { diffIdx, editField, editKind, editIdx } = input.dataset;
         const val = parseFloat(input.value);
         if (!Number.isFinite(val)) return;
 
+        const targetDiff = currentDiffs[Number(diffIdx)];
+        if (!targetDiff) return;
         const targetObj = editKind === 'added'
-            ? currentDiff.added[Number(editIdx)]
-            : currentDiff.updated[Number(editIdx)]?.incoming;
+            ? targetDiff.added[Number(editIdx)]
+            : targetDiff.updated[Number(editIdx)]?.incoming;
         if (targetObj) {
             targetObj[editField] = val;
         }
@@ -519,22 +601,31 @@ export function showSmartSyncModal(onSynced = null) {
 
     // 应用 Diff 到云端 Firestore
     applyBtn.addEventListener('click', async () => {
-        if (!currentDiff) return;
+        if (currentDiffs.length === 0) return;
         applyBtn.disabled = true;
         applyBtn.textContent = '同步中...';
         try {
-            const stats = await applyAccountDiff(currentDiff, {
-                removeMissing: removeMissingChk.checked,
-                assetService
-            });
+            const totalStats = { addedCount: 0, updatedCount: 0, removedCount: 0 };
+            for (const diff of currentDiffs) {
+                const stats = await applyAccountDiff(diff, {
+                    removeMissing: removeMissingChk.checked,
+                    assetService
+                });
+                totalStats.addedCount += stats.addedCount;
+                totalStats.updatedCount += stats.updatedCount;
+                totalStats.removedCount += stats.removedCount;
+            }
             closeModal();
             if (onSynced) {
-                await onSynced(stats);
+                await onSynced(totalStats);
             }
         } catch (err) {
             showFeedback(`同步写入失败: ${err.message}`, 'danger');
             applyBtn.disabled = false;
-            applyBtn.textContent = `确认同步到「${currentDiff.account}」`;
+            const accNames = currentDiffs.map(d => d.account);
+            applyBtn.textContent = accNames.length > 1
+                ? `确认同步 ${accNames.length} 个账户（${accNames.join(' / ')}）`
+                : `确认同步到「${accNames[0] || DEFAULT_ACCOUNT}」`;
         }
     });
 }

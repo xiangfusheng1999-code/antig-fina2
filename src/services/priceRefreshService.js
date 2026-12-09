@@ -114,10 +114,7 @@ export async function refreshAllPrices(onProgress = null, options = {}) {
         }
     }
 
-    const stockAssets = assets.filter(asset =>
-        asset.symbol &&
-        !['现金', '国债'].includes(asset.market)
-    );
+    const stockAssets = assets.filter(asset => Boolean(asset.symbol));
 
     let updated = 0;
     let failed = 0;

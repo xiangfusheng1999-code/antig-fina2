@@ -1,5 +1,6 @@
 /**
- * Asset List Component
+ * @file assetList.js
+ * @brief 资产分组列表组件（支持按市场合并现金与按证券账户分开展示）
  */
 import { assetService } from '../db/database.js';
 import { formatCurrency, convertToCNY } from '../services/exchangeRate.js';
@@ -7,7 +8,91 @@ import { icons, getMarketBadgeClass } from './navbar.js';
 import { showEditAssetModal } from './assetForm.js';
 import { requireUnlock } from './unlockDialog.js';
 import { normalizeAccountName } from '../services/accountSyncService.js';
+import { buildAssetListGroups, formatAccountCashName, isCashAsset } from '../services/assetGrouping.js';
 import { decodeUnicodeEscapes } from '../services/stockApi.js';
+
+/**
+ * @brief 渲染单条普通资产或现金子行 HTML
+ * @param {Object} asset 资产对象
+ * @param {'market'|'account'} groupBy 当前分组维度
+ * @param {boolean} [isChildRow=false] 是否为合并现金展开后的子行
+ * @return {string} 表格行 HTML
+ */
+function renderAssetRowHtml(asset, groupBy, isChildRow = false) {
+  const accountName = normalizeAccountName(asset.account);
+  const displayName = groupBy === 'account' && isCashAsset(asset)
+    ? formatAccountCashName(asset)
+    : decodeUnicodeEscapes(asset.name);
+
+  return `
+    <tr data-id="${asset.id}" class="${isChildRow ? 'cash-child-row hidden' : ''}">
+      <td>
+        <div class="font-medium">${isChildRow ? `↳ ${accountName} · ` : ''}${isChildRow ? decodeUnicodeEscapes(asset.name) : displayName}</div>
+        <div class="flex items-center gap-2 mt-1">
+          ${groupBy === 'account'
+            ? `<span class="badge ${getMarketBadgeClass(asset.market)}">${asset.market}</span>`
+            : `<span class="text-xs text-secondary">${accountName}</span>`
+          }
+        </div>
+      </td>
+      <td>
+        <span class="text-secondary">${asset.type || '-'}</span>
+      </td>
+      <td class="text-right font-mono">${formatNumber(asset.quantity)}</td>
+      <td class="text-right font-mono">${formatCurrency(asset.price, asset.currency)}</td>
+      <td class="text-right">
+        <div class="font-medium font-mono">${formatCurrency(asset.totalValue, asset.currency)}</div>
+        ${asset.currency !== 'CNY' ? `
+          <div class="text-xs text-secondary font-mono">≈ ${formatCurrency(asset.totalValueCNY, 'CNY')}</div>
+        ` : ''}
+      </td>
+      <td class="text-right">
+        <div class="table-actions justify-end">
+          <button class="btn btn-ghost btn-sm edit-btn" data-id="${asset.id}" title="编辑">
+            ${icons.edit}
+          </button>
+          <button class="btn btn-ghost btn-sm delete-btn" data-id="${asset.id}" title="删除">
+            ${icons.trash}
+          </button>
+        </div>
+      </td>
+    </tr>
+  `;
+}
+
+/**
+ * @brief 渲染合并现金摘要行及其可展开的各账户子行 HTML
+ * @param {Object} mergedCash 合并现金对象
+ * @param {'market'|'account'} groupBy 当前分组维度
+ * @return {string} 表格行组合 HTML
+ */
+function renderMergedCashRowsHtml(mergedCash, groupBy) {
+  const childCount = mergedCash.children?.length || 0;
+  const accountsText = (mergedCash.accounts || []).join('、');
+  const summaryRow = `
+    <tr class="merged-cash-row">
+      <td>
+        <div class="font-medium">${mergedCash.name}</div>
+        <div class="text-xs text-secondary mt-1">合并 ${childCount} 个账户：${accountsText}</div>
+      </td>
+      <td><span class="text-secondary">现金</span></td>
+      <td class="text-right font-mono">${formatNumber(mergedCash.quantity)}</td>
+      <td class="text-right font-mono">${formatCurrency(1, 'CNY')}</td>
+      <td class="text-right">
+        <div class="font-medium font-mono">${formatCurrency(mergedCash.totalValueCNY, 'CNY')}</div>
+      </td>
+      <td class="text-right">
+        <button type="button" class="btn btn-secondary btn-sm toggle-cash-details-btn" data-expanded="false">
+          展开明细 (${childCount})
+        </button>
+      </td>
+    </tr>
+  `;
+  const childRows = (mergedCash.children || [])
+    .map(child => renderAssetRowHtml(child, groupBy, true))
+    .join('');
+  return summaryRow + childRows;
+}
 
 /**
  * @brief 创建资产分组列表组件
@@ -30,55 +115,31 @@ export async function createAssetList(container, onUpdate, assetsOverride = null
     return;
   }
 
-  // Group assets by market or account
-  const grouped = {};
+  // 计算每条资产的当前估值与折算人民币市值
   for (const asset of assets) {
-    const groupKey = groupBy === 'account'
-      ? normalizeAccountName(asset.account)
-      : (asset.market || '其他');
-    if (!grouped[groupKey]) {
-      grouped[groupKey] = [];
-    }
-    grouped[groupKey].push(asset);
+    asset.totalValue = (Number(asset.quantity) || 0) * (Number(asset.price) || 0);
+    asset.totalValueCNY = await convertToCNY(asset.totalValue, asset.currency);
   }
 
-  // Calculate total values
-  for (const key in grouped) {
-    for (const asset of grouped[key]) {
-      asset.totalValue = asset.quantity * asset.price;
-      asset.totalValueCNY = await convertToCNY(asset.totalValue, asset.currency);
-    }
-  }
-
-  const marketOrder = ['A股', '美股', '港股', '现金', '国债'];
-  const sortedGroups = Object.keys(grouped).sort((a, b) => {
-    if (groupBy === 'account') {
-      const sumA = grouped[a].reduce((s, x) => s + x.totalValueCNY, 0);
-      const sumB = grouped[b].reduce((s, x) => s + x.totalValueCNY, 0);
-      return sumB - sumA;
-    }
-    return marketOrder.indexOf(a) - marketOrder.indexOf(b);
-  });
+  const groups = buildAssetListGroups(assets, groupBy);
 
   let html = `<div class="table-container">`;
 
-  for (const groupKey of sortedGroups) {
-    const groupAssets = grouped[groupKey];
-    const groupTotal = groupAssets.reduce((sum, a) => sum + a.totalValueCNY, 0);
-    const badgeClass = groupBy === 'account' ? 'badge-primary' : getMarketBadgeClass(groupKey);
+  for (const group of groups) {
+    const badgeClass = groupBy === 'account' ? 'badge-primary' : getMarketBadgeClass(group.key);
 
     html += `
       <div class="card mb-6">
         <div class="card-header">
           <div>
             <h3 class="card-title flex items-center gap-2">
-              <span class="badge ${badgeClass}">${groupKey}</span>
-              <span class="text-secondary text-sm font-medium">${groupAssets.length} 项</span>
+              <span class="badge ${badgeClass}">${group.key}</span>
+              <span class="text-secondary text-sm font-medium">${group.rawCount} 项</span>
             </h3>
           </div>
           <div class="text-right">
             <span class="text-xs text-secondary">分组市值</span>
-            <div class="font-semibold font-mono">${formatCurrency(groupTotal, 'CNY')}</div>
+            <div class="font-semibold font-mono">${formatCurrency(group.totalCNY, 'CNY')}</div>
           </div>
         </div>
         <table class="table">
@@ -93,43 +154,11 @@ export async function createAssetList(container, onUpdate, assetsOverride = null
             </tr>
           </thead>
           <tbody>
-            ${groupAssets.map(asset => {
-              const accountName = normalizeAccountName(asset.account);
-              return `
-              <tr data-id="${asset.id}">
-                <td>
-                  <div class="font-medium">${decodeUnicodeEscapes(asset.name)}</div>
-                  <div class="flex items-center gap-2 mt-1">
-                    ${groupBy === 'account'
-                      ? `<span class="badge ${getMarketBadgeClass(asset.market)}">${asset.market}</span>`
-                      : `<span class="text-xs text-secondary">${accountName}</span>`
-                    }
-                  </div>
-                </td>
-                <td>
-                  <span class="text-secondary">${asset.type || '-'}</span>
-                </td>
-                <td class="text-right font-mono">${formatNumber(asset.quantity)}</td>
-                <td class="text-right font-mono">${formatCurrency(asset.price, asset.currency)}</td>
-                <td class="text-right">
-                  <div class="font-medium font-mono">${formatCurrency(asset.totalValue, asset.currency)}</div>
-                  ${asset.currency !== 'CNY' ? `
-                    <div class="text-xs text-secondary font-mono">≈ ${formatCurrency(asset.totalValueCNY, 'CNY')}</div>
-                  ` : ''}
-                </td>
-                <td class="text-right">
-                  <div class="table-actions justify-end">
-                    <button class="btn btn-ghost btn-sm edit-btn" data-id="${asset.id}" title="编辑">
-                      ${icons.edit}
-                    </button>
-                    <button class="btn btn-ghost btn-sm delete-btn" data-id="${asset.id}" title="删除">
-                      ${icons.trash}
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            `;
-            }).join('')}
+            ${group.items.map(item => (
+              item.isMergedCash
+                ? renderMergedCashRowsHtml(item, groupBy)
+                : renderAssetRowHtml(item, groupBy, false)
+            )).join('')}
           </tbody>
         </table>
       </div>
@@ -138,6 +167,22 @@ export async function createAssetList(container, onUpdate, assetsOverride = null
 
   html += `</div>`;
   container.innerHTML = html;
+
+  // 合并现金明细展开/收起切换
+  container.querySelectorAll('.toggle-cash-details-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tbody = btn.closest('tbody');
+      if (!tbody) return;
+      const expanded = btn.dataset.expanded === 'true';
+      const nextExpanded = !expanded;
+      btn.dataset.expanded = String(nextExpanded);
+      const childCount = tbody.querySelectorAll('.cash-child-row').length;
+      btn.textContent = nextExpanded ? '收起明细' : `展开明细 (${childCount})`;
+      tbody.querySelectorAll('.cash-child-row').forEach(row => {
+        row.classList.toggle('hidden', !nextExpanded);
+      });
+    });
+  });
 
   // Add event listeners for edit buttons
   container.querySelectorAll('.edit-btn').forEach(btn => {

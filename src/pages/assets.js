@@ -46,10 +46,10 @@ export async function renderAssets(container) {
         <!-- 分组视角切换 -->
         <div class="flex justify-between items-center mb-4" style="flex-wrap: wrap; gap: 12px;">
           <div class="segmented-control">
-            <button type="button" class="segmented-btn active" data-asset-groupby="market">按市场分组</button>
-            <button type="button" class="segmented-btn" data-asset-groupby="account">按所属账户分组</button>
+            <button type="button" class="segmented-btn active" data-asset-groupby="market">按市场分类（现金合并）</button>
+            <button type="button" class="segmented-btn" data-asset-groupby="account">按证券账户分类（各账户现金分开）</button>
           </div>
-          <span class="text-xs text-secondary">支持按券商/平台账户局部覆盖，互不干扰</span>
+          <span class="text-xs text-secondary">按账户查看各券商独立现金；按市场查看时现金合并展示（可展开明细）</span>
         </div>
         
         <!-- Refresh Status -->

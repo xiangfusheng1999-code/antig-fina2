@@ -3,9 +3,51 @@
  * @brief 按账户局部覆盖同步、AI 截图识别、文本快录及 IBKR Flex XML 解析服务
  * @details 支持将多平台持仓按所属账户（account）进行 Diff 对比与增量同步，避免跨账户误覆盖
  */
+import { searchStocks } from './stockApi.js';
 
 /** @brief 默认账户名称 */
 export const DEFAULT_ACCOUNT = '默认账户';
+
+/** @brief 短债/货币市场类 ETF 白名单（自动归类为国债防御资产并保持实时行情刷新） */
+export const BOND_CASH_ETF_SYMBOLS = new Set([
+    'SGOV',
+    'BIL',
+    'SHV',
+    'USFR',
+    'TFLO',
+    'CLIP',
+    'BOXX',
+    'VBIL',
+    'GBIL',
+    'VGSH',
+    '511880.SS',
+    '511990.SS',
+    '511010.SS',
+    '511260.SS'
+]);
+
+/** @brief 现金等价物 ETF 白名单向后兼容别名 */
+export const CASH_EQUIVALENT_SYMBOLS = BOND_CASH_ETF_SYMBOLS;
+
+/**
+ * @brief 判断证券代码是否属于短债或货币市场 ETF 白名单
+ * @param {string|null} symbol 证券代码
+ * @return {boolean} 是否命中短债/货基 ETF 白名单
+ */
+export function isBondCashEtfSymbol(symbol) {
+    if (!symbol) return false;
+    const normalized = normalizeSymbolKey(symbol);
+    return Boolean(normalized && BOND_CASH_ETF_SYMBOLS.has(normalized));
+}
+
+/**
+ * @brief 判断证券代码是否属于现金等价物 ETF（向后兼容别名）
+ * @param {string|null} symbol 证券代码
+ * @return {boolean} 是否命中短债/货基 ETF 白名单
+ */
+export function isCashEquivalentSymbol(symbol) {
+    return isBondCashEtfSymbol(symbol);
+}
 
 /** @brief 常用券商与理财平台预设列表 */
 export const PRESET_ACCOUNTS = [
@@ -53,7 +95,7 @@ export function normalizeSymbolKey(symbol, market = '') {
         if (/^\d{6}$/.test(digits)) {
             if (raw.endsWith('.SZ') || raw.endsWith('.SHZ')) return `${digits}.SZ`;
             if (raw.endsWith('.SS') || raw.endsWith('.SH') || raw.endsWith('.SHH')) return `${digits}.SS`;
-            return digits.startsWith('6') ? `${digits}.SS` : `${digits}.SZ`;
+            return (digits.startsWith('5') || digits.startsWith('6')) ? `${digits}.SS` : `${digits}.SZ`;
         }
     }
 
@@ -165,6 +207,11 @@ export function parseIbkrFlexXml(xmlText, account = 'IBKR') {
         else if (assetCategory === 'BOND') {
             market = '国债';
             type = '债券';
+        }
+
+        if (isBondCashEtfSymbol(symbol)) {
+            market = '国债';
+            type = '短债ETF';
         }
 
         const rawCostPrice = parseFloat(attrs.costBasisPrice);
@@ -371,7 +418,11 @@ export function parseQuickHoldingsText(text, account = DEFAULT_ACCOUNT) {
         const isCash = !symbol && (/现金|活期|余额|存款|cash/i.test(rawName) || numericTokens.length === 1);
         const isBond = !symbol && /国债|债|bond/i.test(rawName);
 
-        if (isBond) {
+        const isBondCashEtf = isBondCashEtfSymbol(symbol);
+        if (isBondCashEtf) {
+            market = '国债';
+            currency = currency || (/\.(SS|SZ)$/i.test(symbol || '') ? 'CNY' : 'USD');
+        } else if (isBond) {
             market = '国债';
             currency = currency || 'CNY';
         } else if (isCash) {
@@ -384,7 +435,7 @@ export function parseQuickHoldingsText(text, account = DEFAULT_ACCOUNT) {
 
         const price = numericTokens.length >= 2
             ? numericTokens[1]
-            : (market === '现金' || market === '国债' ? 1 : 0);
+            : (!isBondCashEtf && (market === '现金' || market === '国债') ? 1 : 0);
 
         const displayName = rawName
             ? (symbol && !rawName.toUpperCase().includes(symbol) ? `${symbol} - ${rawName}` : rawName)
@@ -397,7 +448,9 @@ export function parseQuickHoldingsText(text, account = DEFAULT_ACCOUNT) {
             currency,
             quantity,
             price: Number.isFinite(price) ? price : 0,
-            type: market === '现金' ? '现金' : (market === '国债' ? '债券' : '股票'),
+            type: isBondCashEtf
+                ? '短债ETF'
+                : (market === '现金' ? '现金' : (market === '国债' ? '债券' : '股票')),
             account: targetAccount
         });
     }
@@ -408,18 +461,28 @@ export function parseQuickHoldingsText(text, account = DEFAULT_ACCOUNT) {
 /**
  * @brief 合并同一批待导入列表中相同标的的持仓数量
  * @param {Array<Object>} items 原始待导入条目
- * @param {string} targetAccount 目标所属账户
+ * @param {string} [targetAccount=DEFAULT_ACCOUNT] 目标所属账户（回退账户）
+ * @param {boolean} [preserveItemAccount=false] 是否保留条目自带的 account 字段并按账户隔离去重
  * @return {Array<Object>} 合并去重后的标准化条目
  */
-export function mergeIncomingItems(items = [], targetAccount = DEFAULT_ACCOUNT) {
-    const account = normalizeAccountName(targetAccount);
+export function mergeIncomingItems(items = [], targetAccount = DEFAULT_ACCOUNT, preserveItemAccount = false) {
+    const fallbackAccount = normalizeAccountName(targetAccount);
     const mergedMap = new Map();
 
     for (const raw of items) {
         if (!raw) continue;
-        const market = raw.market || '美股';
-        const currency = raw.currency || (market === 'A股' ? 'CNY' : (market === '港股' ? 'HKD' : 'USD'));
-        const symbol = normalizeSymbolKey(raw.symbol, market);
+        const account = preserveItemAccount
+            ? normalizeAccountName(raw.account || fallbackAccount)
+            : fallbackAccount;
+        const initialMarket = raw.market || '美股';
+        const symbol = normalizeSymbolKey(raw.symbol, initialMarket);
+        const isBondCashEtf = isBondCashEtfSymbol(symbol);
+        const isLegacyCashEquiv = !isBondCashEtf && initialMarket === '现金等价物';
+        const market = isBondCashEtf ? '国债' : (isLegacyCashEquiv ? '现金' : initialMarket);
+        const defaultCurrency = /\.(SS|SZ)$/i.test(symbol || '') || market === 'A股'
+            ? 'CNY'
+            : (market === '港股' ? 'HKD' : 'USD');
+        const currency = raw.currency || defaultCurrency;
         const quantity = Number(raw.quantity) || 0;
         const price = Number(raw.price) || 0;
         if (quantity <= 0) continue;
@@ -434,7 +497,9 @@ export function mergeIncomingItems(items = [], targetAccount = DEFAULT_ACCOUNT) 
             currency,
             quantity: Math.round(quantity * 10000) / 10000,
             price: Math.round(price * 10000) / 10000,
-            type: raw.type || (market === '现金' ? '现金' : (market === '国债' ? '债券' : '股票')),
+            type: isBondCashEtf
+                ? '短债ETF'
+                : (isLegacyCashEquiv ? '现金等价物' : (raw.type || (market === '现金' ? '现金' : (market === '国债' ? '债券' : '股票')))),
             account,
             ...(raw.source ? { source: raw.source } : {}),
             ...(Number.isFinite(rawCostPrice) && rawCostPrice > 0
@@ -445,7 +510,7 @@ export function mergeIncomingItems(items = [], targetAccount = DEFAULT_ACCOUNT) 
                 : {})
         };
 
-        const key = buildAssetMatchKey(normalized);
+        const key = `${account}::${buildAssetMatchKey(normalized)}`;
         if (!mergedMap.has(key)) {
             mergedMap.set(key, normalized);
         } else {
@@ -479,9 +544,9 @@ export function computeAccountDiff(existingAssets = [], incomingItems = [], acco
         existingMap.set(key, asset);
     }
 
-    // 当同步 IBKR 时，支持平滑接管此前录入在“默认账户”中的同代码历史持仓，避免重复
+    // 当同步任意具名账户时，平滑接管此前录入在“默认账户”中的同代码历史持仓，避免重复
     const defaultAccountBySymMap = new Map();
-    if (targetAccount === 'IBKR') {
+    if (targetAccount !== DEFAULT_ACCOUNT) {
         for (const asset of existingAssets) {
             if (normalizeAccountName(asset.account) === DEFAULT_ACCOUNT && asset.symbol) {
                 const symKey = buildAssetMatchKey(asset);
@@ -504,7 +569,7 @@ export function computeAccountDiff(existingAssets = [], incomingItems = [], acco
         let oldAsset = existingMap.get(key);
         let migratedFromDefault = false;
 
-        if (!oldAsset && targetAccount === 'IBKR' && incoming.symbol) {
+        if (!oldAsset && targetAccount !== DEFAULT_ACCOUNT && incoming.symbol) {
             const defaultCandidate = defaultAccountBySymMap.get(key);
             if (defaultCandidate) {
                 oldAsset = defaultCandidate;
@@ -525,13 +590,15 @@ export function computeAccountDiff(existingAssets = [], incomingItems = [], acco
         const qtyChanged = Math.abs((Number(oldAsset.quantity) || 0) - incoming.quantity) > 0.0001;
         const priceChanged = incoming.price > 0 && Math.abs((Number(oldAsset.price) || 0) - incoming.price) > 0.001;
         const nameChanged = String(oldAsset.name || '').trim() !== incoming.name;
+        const marketChanged = (oldAsset.market || '') !== incoming.market;
+        const typeChanged = (oldAsset.type || '') !== incoming.type;
 
         const nextPayload = {
             ...incoming,
             price: incoming.price > 0 ? incoming.price : (Number(oldAsset.price) || 0)
         };
 
-        if (migratedFromDefault || qtyChanged || priceChanged || nameChanged) {
+        if (migratedFromDefault || qtyChanged || priceChanged || nameChanged || marketChanged || typeChanged) {
             updated.push({ existing: oldAsset, incoming: nextPayload });
         } else {
             unchanged.push({ existing: oldAsset, incoming: nextPayload });
@@ -561,6 +628,160 @@ export function computeAccountDiff(existingAssets = [], incomingItems = [], acco
         unchanged,
         removed
     };
+}
+
+/**
+ * @brief 按多账户批量计算 Diff（每个账户互不干扰，避免同批次跨账户重复迁移默认账户记录）
+ * @param {Array<Object>} existingAssets 当前云端全部持仓
+ * @param {Array<Object>} incomingItems 待同步持仓列表（可混合多个 account）
+ * @param {string} [fallbackAccount=DEFAULT_ACCOUNT] 当条目缺少 account 时的回退账户
+ * @return {Array<Object>} 按账户拆分后的 Diff 对象数组
+ */
+export function computeMultiAccountDiffs(existingAssets = [], incomingItems = [], fallbackAccount = DEFAULT_ACCOUNT) {
+    const grouped = new Map();
+    for (const item of incomingItems) {
+        const acc = normalizeAccountName(item?.account || fallbackAccount);
+        if (!grouped.has(acc)) {
+            grouped.set(acc, []);
+        }
+        grouped.get(acc).push({ ...item, account: acc });
+    }
+
+    let workingExisting = [...existingAssets];
+    const diffs = [];
+
+    for (const [acc, items] of grouped.entries()) {
+        const diff = computeAccountDiff(workingExisting, items, acc);
+        diffs.push(diff);
+
+        // 移除本账户已迁移的默认账户资产 ID，防止同批次下一个账户重复匹配
+        const migratedIds = new Set(
+            diff.updated
+                .filter(u => normalizeAccountName(u.existing?.account) === DEFAULT_ACCOUNT)
+                .map(u => u.existing.id)
+        );
+        if (migratedIds.size > 0) {
+            workingExisting = workingExisting.filter(a => !migratedIds.has(a.id));
+        }
+    }
+
+    return diffs;
+}
+
+/**
+ * @brief 从资产名称中剥离前导代码（如 "600660.SS - 福耀玻璃" -> "福耀玻璃"）
+ * @param {string} name 原始资产名称
+ * @return {string} 纯净中文/英文名称
+ */
+function stripSymbolPrefixFromName(name) {
+    return String(name || '')
+        .replace(/^\s*(?:\d{6}(?:\.(?:SS|SZ|SH|SHH|SHZ))?|\d{4,5}\.HK|[A-Za-z][A-Za-z0-9.\-]{0,8})\s*[-–—]\s*/i, '')
+        .trim();
+}
+
+/**
+ * @brief 判断候选条目是否为标准可匹配正股代码
+ * @param {string|null} symbol 代码字符串
+ * @param {string} market 所属市场
+ * @return {boolean} 是否有效
+ */
+function isStandardStockSymbol(symbol, market) {
+    if (!symbol) return false;
+    const raw = String(symbol).trim().toUpperCase();
+    if (market === 'A股') return /^\d{6}\.(SS|SZ)$/.test(raw);
+    if (market === '港股') return /^\d{5}\.HK$/.test(raw);
+    if (market === '美股') return /^[A-Z][A-Z0-9.\-]{0,7}$/.test(raw);
+    return false;
+}
+
+/**
+ * @brief 从搜索候选中挑选最匹配目标持仓的正股标的
+ * @param {Array<Object>} candidates 搜索接口返回的候选列表
+ * @param {string} cleanName 剥离代码后的股票名称
+ * @param {string} preferredMarket 期望市场
+ * @return {Object|null} 最佳匹配候选或 null
+ */
+function pickBestStockCandidate(candidates = [], cleanName = '', preferredMarket = '') {
+    if (!Array.isArray(candidates) || candidates.length === 0) return null;
+    const targetLower = cleanName.trim().toLowerCase();
+    const nonWarrant = candidates.filter(c => !/(购|沽|牛|熊|涡轮|权证)/.test(String(c.name || '')));
+    const pool = nonWarrant.length > 0 ? nonWarrant : candidates;
+
+    const exactSameMarket = pool.find(
+        c => String(c.name || '').trim().toLowerCase() === targetLower && c.market === preferredMarket
+    );
+    if (exactSameMarket) return exactSameMarket;
+
+    const exactAnyMarket = pool.find(
+        c => String(c.name || '').trim().toLowerCase() === targetLower
+    );
+    if (exactAnyMarket) return exactAnyMarket;
+
+    const sameMarket = pool.find(c => c.market === preferredMarket);
+    if (sameMarket) return sameMarket;
+
+    return pool[0];
+}
+
+/**
+ * @brief 利用行情搜索接口为 AI 识别出的股票补全标准证券代码与市场/币种
+ * @param {Array<Object>} items 初步解析出的持仓列表
+ * @param {Function} [searchFn=searchStocks] 股票搜索函数（可注入测试替身）
+ * @return {Promise<Array<Object>>} 补全代码后的持仓列表
+ */
+export async function enrichHoldingsWithStockApi(items = [], searchFn = searchStocks) {
+    const enriched = [];
+
+    for (const item of items) {
+        if (!item || item.market === '现金' || item.market === '国债' || item.type === '现金' || item.type === '债券') {
+            enriched.push(item);
+            continue;
+        }
+
+        const cleanName = stripSymbolPrefixFromName(item.name) || String(item.name || '').trim();
+        let nextSymbol = normalizeSymbolKey(item.symbol, item.market);
+        let nextMarket = item.market;
+        let nextCurrency = item.currency;
+
+        if (!isStandardStockSymbol(nextSymbol, nextMarket) && cleanName) {
+            try {
+                const candidates = await searchFn(cleanName);
+                const preferredMarket = nextCurrency === 'HKD' ? '港股' : (nextCurrency === 'USD' ? '美股' : nextMarket);
+                const best = pickBestStockCandidate(candidates, cleanName, preferredMarket);
+                if (best && best.symbol) {
+                    nextMarket = best.market || nextMarket;
+                    nextCurrency = best.currency || nextCurrency;
+                    nextSymbol = normalizeSymbolKey(best.symbol, nextMarket);
+                }
+            } catch (err) {
+                console.warn(`[StockEnrich] 搜索 ${cleanName} 失败:`, err?.message || err);
+            }
+        }
+
+        let nextType = item.type;
+        if (isBondCashEtfSymbol(nextSymbol)) {
+            nextMarket = '国债';
+            nextType = '短债ETF';
+        } else if (nextMarket === '现金等价物') {
+            nextMarket = '现金';
+            nextType = '现金等价物';
+        }
+
+        const displayName = nextSymbol
+            ? (cleanName && !cleanName.toUpperCase().includes(nextSymbol) ? `${nextSymbol} - ${cleanName}` : (cleanName || nextSymbol))
+            : item.name;
+
+        enriched.push({
+            ...item,
+            symbol: nextSymbol,
+            market: nextMarket,
+            currency: nextCurrency,
+            type: nextType,
+            name: displayName
+        });
+    }
+
+    return enriched;
 }
 
 /**
@@ -600,35 +821,152 @@ function compressImageToBase64(file) {
     });
 }
 
+/** @brief Gemini 视觉识别优先模型列表（遇 404 下线或 503 繁忙时自动顺延降级） */
+export const GEMINI_VISION_MODELS = [
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-2.5-flash'
+];
+
 /**
- * @brief 调用 Gemini Vision API 从多张持仓截图中智能提取持仓列表
+ * @brief 解析 Gemini 接口 HTTP 错误为友好的中文提示
+ * @param {number} status HTTP 状态码
+ * @param {string} [errBody=''] 响应文本
+ * @return {string} 中文错误说明
+ */
+function formatGeminiHttpError(status, errBody = '') {
+    if (status === 402) {
+        return 'Gemini API 预付额度已用尽 (HTTP 402)，请前往 https://ai.studio/projects 检查账单/充值或更换免费层 API Key。';
+    }
+    if (status === 404) {
+        return 'Gemini 目标模型当前不可用或已下线 (HTTP 404)，已尝试备用模型但仍失败。';
+    }
+    if (status === 429) {
+        return 'Gemini API 请求过于频繁触发限流 (HTTP 429)，请稍等几十秒后重试。';
+    }
+    if (status === 503) {
+        return 'Google Gemini 服务当前临时高负载繁忙 (HTTP 503)，请稍等几秒后重试。';
+    }
+    if (status === 400 || status === 401 || status === 403) {
+        return `Gemini API Key 无效或无权访问该模型 (HTTP ${status})，请检查 Key 是否正确。`;
+    }
+    return `Gemini 识别请求失败 (${status}): ${String(errBody).slice(0, 160)}`;
+}
+
+/**
+ * @brief 调用 Gemini generateContent 接口（支持按模型优先级自动降级重试）
+ * @param {string} apiKey 用户的 Gemini API Key
+ * @param {Object} payload 请求体载荷
+ * @return {Promise<{ ok: boolean, model: string, status: number, data?: Object, errBody?: string }>} 调用结果
+ */
+async function callGeminiGenerateContent(apiKey, payload) {
+    let lastFailure = { ok: false, model: GEMINI_VISION_MODELS[0], status: 0, errBody: '' };
+
+    for (const model of GEMINI_VISION_MODELS) {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        try {
+            const response = await fetch(endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+
+            if (response.ok) {
+                const data = await response.json();
+                return { ok: true, model, status: response.status, data };
+            }
+
+            const errBody = await response.text().catch(() => '');
+            lastFailure = { ok: false, model, status: response.status, errBody };
+
+            // 仅在模型不可用(404)、高负载(503)或单模型限流(429)时降级尝试下一模型
+            if (![404, 503, 429].includes(response.status)) {
+                return lastFailure;
+            }
+        } catch (err) {
+            lastFailure = { ok: false, model, status: 0, errBody: err?.message || 'network error' };
+        }
+    }
+
+    return lastFailure;
+}
+
+/**
+ * @brief 测试 Gemini API Key 连通性与额度状态
+ * @param {string} geminiApiKey 待检测的 API Key
+ * @return {Promise<{ ok: boolean, message: string, status: number, model?: string }>} 连通性检测结果
+ */
+export async function testGeminiApiKey(geminiApiKey = '') {
+    const apiKey = String(geminiApiKey || '').trim();
+    if (!apiKey) {
+        return { ok: false, status: 0, message: '请先输入 Google AI Studio API Key' };
+    }
+
+    const res = await callGeminiGenerateContent(apiKey, {
+        contents: [{ parts: [{ text: 'Reply OK' }] }],
+        generationConfig: { temperature: 0 }
+    });
+
+    if (res.ok) {
+        return {
+            ok: true,
+            status: res.status,
+            model: res.model,
+            message: `API Key 连接正常，已接通 ${res.model}！`
+        };
+    }
+
+    return {
+        ok: false,
+        status: res.status,
+        model: res.model,
+        message: formatGeminiHttpError(res.status, res.errBody)
+    };
+}
+
+/**
+ * @brief 调用 Gemini Vision API 从多张持仓截图中智能提取持仓列表（含自动识别账户与补全股票代码）
  * @param {Array<File|Blob>} files 截图文件数组
- * @param {string} account 目标所属账户
- * @param {string} geminiApiKey 用户的 Gemini API Key
+ * @param {string} [account=DEFAULT_ACCOUNT] 回退目标所属账户
+ * @param {string} [geminiApiKey=''] 用户的 Gemini API Key
+ * @param {Object} [options={}] 识别选项
+ * @param {boolean} [options.autoDetectAccount=true] 是否自动采用截图顶部识别出的券商账户名
+ * @param {boolean} [options.enrichSymbols=true] 是否通过行情接口自动补全标准股票代码
  * @return {Promise<Array<Object>>} 识别并标准化后的持仓列表
  */
-export async function parseHoldingsFromImages(files = [], account = DEFAULT_ACCOUNT, geminiApiKey = '') {
+export async function parseHoldingsFromImages(files = [], account = DEFAULT_ACCOUNT, geminiApiKey = '', options = {}) {
+    const { autoDetectAccount = true, enrichSymbols = true } = options;
+
     if (!files || files.length === 0) {
         throw new Error('请先粘贴或选择至少一张持仓截图');
     }
     const apiKey = String(geminiApiKey || '').trim();
     if (!apiKey) {
-        throw new Error('请先填写 Gemini API Key（可在 Google AI Studio 免费申请）');
+        throw new Error('请先填写 Gemini API Key（可在 Google AI Studio 申请并保存到云端）');
     }
 
     const encodedImages = await Promise.all(Array.from(files).map(compressImageToBase64));
 
     const prompt = [
-        '请识别以下券商或理财软件持仓截图中的所有资产记录（包括股票、ETF/基金、期权、现金余额、国债），仅返回一个合法 JSON 数组，不要包含任何解释性文字。',
+        '请识别以下券商或理财软件持仓截图中的所有资产记录（包括股票、ETF/基金、期权、可用现金余额、国债），仅返回一个合法 JSON 数组，不要包含任何解释性文字。',
+        '每张截图顶部可能显示不同券商名称（如“东吴证券”“平安证券”“东方财富”“同花顺”“富途”“长桥”“IBKR”“招商银行”等），请把每条记录所属券商填入 account 字段。',
+        '针对国内同花顺/券商 App 持仓截图，请严格遵守以下提取规则：',
+        '1. 「持仓/可用」列上方数字是持仓股数，下方数字是可卖股数：quantity 必须取上方持仓股数。',
+        '2. 「成本/现价」列上方数字是成本价（可填 costPrice），下方数字是当前市价：price 必须取下方现价，不要把左侧人民币“市值”当成单价。',
+        '3. 名称旁带“沪港”“深港”或现价带“HK$”的港股通标的：market 必须填 "港股"，currency 必须填 "HKD"，price 填港币现价纯数字（去掉 HK$）。',
+        '4. 账户顶部的“可用”资金余额（非“总资产”，非“总市值”）：请提取为 1 条现金资产，name 填 "<账户名> CNY现金"（如 "东吴证券 CNY现金"），symbol 填 null，market 填 "现金"，currency 填 "CNY"，quantity 填可用金额数字，price 填 1，type 填 "现金"。注意“可用”和“可取”是同一笔钱的不同口径，只记录“可用”1 条，严禁重复提取！',
         '每个元素必须包含以下字段：',
-        '- name: 资产名称（如“贵州茅台”、“腾讯控股”、“AAPL - Apple”）',
-        '- symbol: 标准证券代码（A股6位如 600519.SS 或 000001.SZ；港股5位如 00700.HK；美股大写如 AAPL；现金或无代码填 null）',
-        '- market: 仅限以下之一："A股"、"美股"、"港股"、"现金"、"国债"',
+        '- account: 识别出的券商/平台名（识别不到填 null）',
+        '- name: 资产名称（如“福耀玻璃”、“海康威视”、“古茗”、“东吴证券 CNY现金”）',
+        '- symbol: 标准证券代码（A股6位如 600660.SS / 002415.SZ；港股5位如 01364.HK；美股大写如 AAPL；截图未显示代码或现金时填 null）',
+        '- market: 仅限以下之一："A股"、"美股"、"港股"、"现金"、"国债"（像 SGOV/BIL/SHV/USFR/TFLO/BOXX/511880 等超短期国债或货币基金 ETF 归为 market: "国债"、type: "短债ETF"）',
         '- currency: 仅限以下之一："CNY"、"USD"、"HKD"',
-        '- quantity: 持仓股数/份数（纯数字；如果是现金余额，quantity 填金额数字）',
-        '- price: 当前单价/现价（纯数字；如果是现金，price 填 1）',
+        '- quantity: 持仓股数/份数（纯数字；现金余额填金额数字）',
+        '- price: 当前单价/现价（纯数字；现金填 1）',
+        '- costPrice: 成本价（纯数字，无则省略或填 null）',
+        '- unrealizedPnl: 持仓盈亏（纯数字，无则省略或填 null）',
         '- type: 资产类型（如“股票”、“基金”、“现金”、“债券”）',
-        '请严格保证数字准确，忽略涨跌幅、总盈亏、表头等汇总信息。'
+        '请严格保证数字准确，忽略总资产、总市值、总盈亏、当日参考盈亏与表头汇总信息。'
     ].join('\n');
 
     const parts = [
@@ -641,25 +979,19 @@ export async function parseHoldingsFromImages(files = [], account = DEFAULT_ACCO
         }))
     ];
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            contents: [{ parts }],
-            generationConfig: {
-                temperature: 0.1,
-                responseMimeType: 'application/json'
-            }
-        })
+    const res = await callGeminiGenerateContent(apiKey, {
+        contents: [{ parts }],
+        generationConfig: {
+            temperature: 0.1,
+            responseMimeType: 'application/json'
+        }
     });
 
-    if (!response.ok) {
-        const errBody = await response.text().catch(() => '');
-        throw new Error(`Gemini 识别请求失败 (${response.status}): ${errBody.slice(0, 160)}`);
+    if (!res.ok) {
+        throw new Error(formatGeminiHttpError(res.status, res.errBody));
     }
 
-    const result = await response.json();
+    const result = res.data;
     const rawText = result?.candidates?.[0]?.content?.parts?.[0]?.text || '';
     const cleanedJson = rawText
         .replace(/^```(?:json)?\s*/i, '')
@@ -677,7 +1009,21 @@ export async function parseHoldingsFromImages(files = [], account = DEFAULT_ACCO
         throw new Error('AI 未能提取出持仓列表');
     }
 
-    return mergeIncomingItems(parsed, account);
+    const fallbackAccount = normalizeAccountName(account);
+    const prepared = parsed.map(item => {
+        const detectedAcc = String(item?.account || '').trim();
+        const targetAcc = autoDetectAccount && detectedAcc && detectedAcc !== DEFAULT_ACCOUNT
+            ? detectedAcc
+            : fallbackAccount;
+        return {
+            ...item,
+            account: targetAcc,
+            source: 'screenshot_ai'
+        };
+    });
+
+    const enriched = enrichSymbols ? await enrichHoldingsWithStockApi(prepared) : prepared;
+    return mergeIncomingItems(enriched, fallbackAccount, true);
 }
 
 /**
