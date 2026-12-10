@@ -144,6 +144,12 @@ export function createNavbar(currentPage = 'dashboard') {
           </a>
         </li>
         <li>
+          <a class="nav-link ${currentPage === 'reconciliation' ? 'active' : ''}" data-page="reconciliation">
+            ${icons.chart}
+            <span>收益对账</span>
+          </a>
+        </li>
+        <li>
           <a class="nav-link ${currentPage === 'settings' ? 'active' : ''}" data-page="settings">
             ${icons.settings}
             <span>设置</span>
@@ -244,8 +250,10 @@ export function getMarketBadgeClass(market) {
     'A股': 'badge-a-share',
     '美股': 'badge-us-stock',
     '港股': 'badge-hk-stock',
+    '现金及等价物': 'badge-cash',
     '现金': 'badge-cash',
-    '国债': 'badge-bond'
+    '现金等价物': 'badge-cash',
+    '国债': 'badge-cash'
   };
   return classes[market] || 'badge-primary';
 }

@@ -4,19 +4,28 @@
 import { assetService } from '../db/database.js';
 import { icons } from './navbar.js';
 import { searchStocks, getStockQuote, decodeUnicodeEscapes } from '../services/stockApi.js';
-import { PRESET_ACCOUNTS, DEFAULT_ACCOUNT, normalizeAccountName, isBondCashEtfSymbol } from '../services/accountSyncService.js';
+import {
+  PRESET_ACCOUNTS,
+  DEFAULT_ACCOUNT,
+  CASH_EQUIVALENT_MARKET,
+  isCashEquivalentMarket,
+  normalizeMarketCategory,
+  parseAccountLabel,
+  formatAccountName,
+  extractAccountSuffix,
+  isBondCashEtfSymbol
+} from '../services/accountSyncService.js';
 
-const MARKETS = ['A股', '美股', '港股', '现金', '国债'];
+const MARKETS = ['A股', '美股', '港股', CASH_EQUIVALENT_MARKET];
 const CURRENCIES = {
   'A股': 'CNY',
   '美股': 'USD',
   '港股': 'HKD',
-  '现金': 'CNY',
-  '国债': 'CNY'
+  [CASH_EQUIVALENT_MARKET]: 'CNY'
 };
 
 // 不需要股票搜索的市场类型
-const NON_STOCK_MARKETS = ['现金', '国债'];
+const NON_STOCK_MARKETS = [CASH_EQUIVALENT_MARKET];
 
 // Debounce helper
 function debounce(fn, delay) {
@@ -33,6 +42,8 @@ function debounce(fn, delay) {
 export function createAssetFormModal(asset = null, onSave = null) {
   const isEdit = !!asset;
   let selectedStock = null;
+  const initialMarket = asset?.market ? normalizeMarketCategory(asset.market) : 'A股';
+  const initialAccount = parseAccountLabel(asset?.account);
 
   const overlay = document.createElement('div');
   overlay.className = 'modal-overlay';
@@ -85,7 +96,7 @@ export function createAssetFormModal(asset = null, onSave = null) {
               <label class="form-label" for="asset-market">市场</label>
               <select class="form-select" id="asset-market" required>
                 ${MARKETS.map(m => `
-                  <option value="${m}" ${asset?.market === m ? 'selected' : ''}>${m}</option>
+                  <option value="${m}" ${initialMarket === m ? 'selected' : ''}>${m}</option>
                 `).join('')}
               </select>
             </div>
@@ -137,14 +148,14 @@ export function createAssetFormModal(asset = null, onSave = null) {
           
           <div class="form-row">
             <div class="form-group">
-              <label class="form-label" for="asset-account">所属账户 / 平台</label>
+              <label class="form-label" for="asset-account-broker">所属券商 / 平台</label>
               <input 
                 type="text" 
                 class="form-input" 
-                id="asset-account" 
+                id="asset-account-broker" 
                 list="account-presets"
-                placeholder="如：IBKR、富途、东方财富、招行"
-                value="${asset?.account || DEFAULT_ACCOUNT}"
+                placeholder="如：IBKR、东吴证券、平安证券、招商银行"
+                value="${initialAccount.broker}"
               >
               <datalist id="account-presets">
                 ${PRESET_ACCOUNTS.map(acc => `<option value="${acc}"></option>`).join('')}
@@ -152,15 +163,27 @@ export function createAssetFormModal(asset = null, onSave = null) {
             </div>
 
             <div class="form-group">
-              <label class="form-label" for="asset-type">类型（可选）</label>
+              <label class="form-label" for="asset-account-suffix">客户号 / 账号尾号（选填）</label>
               <input 
                 type="text" 
-                class="form-input" 
-                id="asset-type" 
-                placeholder="股票、存款、债券..."
-                value="${asset?.type || ''}"
+                class="form-input font-mono" 
+                id="asset-account-suffix" 
+                placeholder="后4位，如 3883 / 1234"
+                maxlength="8"
+                value="${initialAccount.suffix}"
               >
             </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="asset-type">类型（可选）</label>
+            <input 
+              type="text" 
+              class="form-input" 
+              id="asset-type" 
+              placeholder="股票、现金、现金等价物、基金..."
+              value="${asset?.type || ''}"
+            >
           </div>
         </form>
       </div>
@@ -184,8 +207,32 @@ export function createAssetFormModal(asset = null, onSave = null) {
   const currencySelect = overlay.querySelector('#asset-currency');
   const priceInput = overlay.querySelector('#asset-price');
   const typeInput = overlay.querySelector('#asset-type');
-  const accountInput = overlay.querySelector('#asset-account');
+  const accountBrokerInput = overlay.querySelector('#asset-account-broker');
+  const accountSuffixInput = overlay.querySelector('#asset-account-suffix');
+  const accountDatalist = overlay.querySelector('#account-presets');
   const refreshPriceBtn = overlay.querySelector('#refresh-price-btn');
+
+  // 选中带尾号的快捷账户（如 “IBKR(3883)”）时自动拆分回填两栏
+  accountBrokerInput?.addEventListener('input', () => {
+    const rawVal = accountBrokerInput.value;
+    if (/[（(]/.test(rawVal)) {
+      const parsed = parseAccountLabel(rawVal);
+      if (parsed.suffix) {
+        accountBrokerInput.value = parsed.broker;
+        accountSuffixInput.value = parsed.suffix;
+      }
+    }
+  });
+
+  // 异步补充云端已有账户到快捷选项列表
+  assetService.getAll().then(allAssets => {
+    if (!overlay.isConnected || !accountDatalist) return;
+    const merged = Array.from(new Set([
+      ...allAssets.map(a => formatAccountName(a.account)).filter(Boolean),
+      ...PRESET_ACCOUNTS
+    ]));
+    accountDatalist.innerHTML = merged.map(acc => `<option value="${acc}"></option>`).join('');
+  }).catch(() => {});
 
   // Close modal handler
   const closeModal = () => {
@@ -216,9 +263,9 @@ export function createAssetFormModal(asset = null, onSave = null) {
     hideDropdown();
 
     const isBondCashEtf = isBondCashEtfSymbol(stock.symbol);
-    marketSelect.value = isBondCashEtf ? '国债' : stock.market;
+    marketSelect.value = isBondCashEtf ? CASH_EQUIVALENT_MARKET : stock.market;
     currencySelect.value = stock.currency;
-    typeInput.value = isBondCashEtf ? '短债ETF' : '股票';
+    typeInput.value = isBondCashEtf ? '现金等价物' : '股票';
     updateUIForMarketType();
 
     // Show stock info
@@ -298,11 +345,11 @@ export function createAssetFormModal(asset = null, onSave = null) {
   }, 300);
 
   /**
-   * @brief 判断当前是否处于带交易代码且可刷新的国债/短债 ETF 状态
-   * @return {boolean} 是否为带证券代码的国债/短债 ETF
+   * @brief 判断当前是否处于带交易代码且可刷新行情的现金等价物（如 SGOV、511880.SS）状态
+   * @return {boolean} 是否为带证券代码的现金等价物
    */
   const hasTickerBondState = () => (
-    marketSelect.value === '国债' && Boolean(selectedStock?.symbol || asset?.symbol)
+    isCashEquivalentMarket(marketSelect.value) && Boolean(selectedStock?.symbol || asset?.symbol)
   );
 
   // Check if current market is non-stock type
@@ -319,13 +366,12 @@ export function createAssetFormModal(asset = null, onSave = null) {
         stockSymbol.textContent = activeSymbol;
         stockInfo.classList.remove('hidden');
         refreshPriceBtn.classList.remove('hidden');
-        nameInput.placeholder = '输入短债/货基 ETF 名称或国债名称，如：SGOV、511880.SS';
+        nameInput.placeholder = '输入现金等价物名称或代码，如：SGOV、511880.SS';
       } else {
         stockInfo.classList.add('hidden');
         refreshPriceBtn.classList.add('hidden');
-        nameInput.placeholder = '输入资产名称，如：银行存款、工资、储蓄等';
-        overlay.querySelector('.form-label span')?.remove();
-        if (marketSelect.value === '现金' && !priceInput.value) {
+        nameInput.placeholder = '输入现金或等价物名称，如：银行存款、余额宝、活期现金';
+        if (!priceInput.value) {
           priceInput.value = '1';
         }
       }
@@ -389,9 +435,9 @@ export function createAssetFormModal(asset = null, onSave = null) {
       currencySelect.value = CURRENCIES[market];
     }
 
-    // 切换为现金或非白名单标的切入非股票市场时，清理股票选中态
+    // 切换为现金及等价物且非白名单带代码标的时，清理股票选中态
     const activeSymbol = selectedStock?.symbol || (isEdit ? asset?.symbol : null);
-    if (market === '现金' || (isNonStockMarket() && !isBondCashEtfSymbol(activeSymbol))) {
+    if (isNonStockMarket() && !isBondCashEtfSymbol(activeSymbol)) {
       selectedStock = null;
       stockInfo.classList.add('hidden');
       refreshPriceBtn.classList.add('hidden');
@@ -419,8 +465,8 @@ export function createAssetFormModal(asset = null, onSave = null) {
       currency: currencySelect.value,
       quantity: parseFloat(overlay.querySelector('#asset-quantity').value),
       price: parseFloat(priceInput.value),
-      type: typeInput.value.trim() || '股票',
-      account: normalizeAccountName(accountInput?.value)
+      type: typeInput.value.trim() || (isCashEquivalentMarket(marketSelect.value) ? '现金' : '股票'),
+      account: formatAccountName(accountBrokerInput?.value, extractAccountSuffix(accountSuffixInput?.value))
     };
 
     try {

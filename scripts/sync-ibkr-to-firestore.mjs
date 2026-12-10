@@ -270,6 +270,8 @@ export async function main() {
     const whenGen = stmtTag.match(/whenGenerated="([^"]*)"/i)?.[1] || 'unknown';
     console.log(`[IBKR Sync] Statement date=${toDate}, generated=${whenGen}`);
     const incomingItems = parseIbkrFlexXml(xml, 'IBKR');
+    const targetAccount = incomingItems[0]?.account || 'IBKR';
+    console.log(`[IBKR Sync] Target account=${targetAccount}`);
 
     if (incomingItems.length === 0) {
         const diag = diagnoseIbkrFlexXml(xml);
@@ -277,7 +279,7 @@ export async function main() {
     }
 
     const existingAssets = await listFirestoreCollection(baseUrl, 'assets');
-    const diff = computeAccountDiff(existingAssets, incomingItems, 'IBKR');
+    const diff = computeAccountDiff(existingAssets, incomingItems, targetAccount);
     console.log(`[IBKR Sync] Diff summary -> added: ${diff.added.length}, updated: ${diff.updated.length}, unchanged: ${diff.unchanged.length}, removed: ${diff.removed.length}`);
 
     if (dryRun) {

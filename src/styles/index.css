@@ -135,6 +135,7 @@ html {
     font-size: 16px;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
 }
 
 body {
@@ -147,6 +148,7 @@ body {
     background-attachment: fixed;
     line-height: 1.5;
     min-height: 100vh;
+    overflow-x: clip;
     font-variant-numeric: tabular-nums;
     transition: background-color var(--transition-base), color var(--transition-base);
 }
@@ -826,6 +828,8 @@ code {
 
 .table-container {
     overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    max-width: 100%;
 }
 
 .table {
@@ -1097,6 +1101,14 @@ code {
     border: 1px solid var(--color-border);
     border-radius: var(--radius-lg);
     gap: 2px;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+}
+
+.segmented-control::-webkit-scrollbar {
+    display: none;
 }
 
 .segmented-btn {
@@ -1485,30 +1497,307 @@ code {
 
 @media (max-width: 768px) {
     .container {
-        padding: 0 var(--space-4);
+        padding: 0 12px;
     }
 
-    .hero-metrics-grid,
-    .profit-summary-bar,
-    .rate-cards,
-    .form-row,
-    .form-row-3 {
-        grid-template-columns: 1fr;
+    .page {
+        padding: 16px 0 calc(84px + env(safe-area-inset-bottom));
+    }
+
+    .page-header {
+        margin-bottom: 14px;
+        gap: 10px;
+    }
+
+    .page-title {
+        font-size: 1.35rem;
+    }
+
+    .page-subtitle {
+        font-size: 0.78rem;
+    }
+
+    /* 顶部极简 Header + 底部固定 Tab 栏 */
+    .navbar {
+        height: 56px;
+    }
+
+    .navbar-content {
+        gap: var(--space-2);
+    }
+
+    .brand-mark {
+        width: 32px;
+        height: 32px;
+        border-radius: 9px;
+    }
+
+    .brand-title {
+        font-size: 0.95rem;
     }
 
     .brand-text .brand-tag,
-    .nav-link span,
     .lock-pill .lock-label {
         display: none;
     }
 
+    .navbar-nav {
+        position: fixed;
+        bottom: 0;
+        left: 0;
+        right: 0;
+        z-index: 200;
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 4px;
+        padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+        background: var(--color-navbar-bg);
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+        border-top: 1px solid var(--color-border);
+        border-left: none;
+        border-right: none;
+        border-bottom: none;
+        border-radius: 0;
+        box-shadow: 0 -8px 24px -10px rgba(0, 0, 0, 0.35);
+    }
+
+    .navbar-nav li {
+        display: flex;
+        justify-content: center;
+    }
+
     .nav-link {
-        padding: 7px 12px;
+        flex-direction: column;
+        gap: 3px;
+        width: 100%;
+        justify-content: center;
+        padding: 6px 4px;
+        border-radius: var(--radius-md);
+        font-size: 0.7rem;
+        line-height: 1.1;
+    }
+
+    .nav-link span {
+        display: block;
+    }
+
+    .nav-link svg {
+        width: 19px;
+        height: 19px;
+    }
+
+    .nav-link.active {
+        color: var(--color-accent-bright);
+        background: rgba(59, 130, 246, 0.14);
+        box-shadow: none;
+    }
+
+    [data-theme="light"] .nav-link.active {
+        color: var(--color-accent);
+        background: rgba(37, 99, 235, 0.10);
+    }
+
+    /* 紧凑卡片与 Hero 横幅 */
+    .card {
+        padding: 14px;
+        border-radius: var(--radius-lg);
+        min-width: 0;
     }
 
     .card-header {
         flex-wrap: wrap;
-        gap: var(--space-3);
+        gap: 8px;
+        margin-bottom: 12px;
+    }
+
+    .card-title {
+        font-size: 0.98rem;
+    }
+
+    .hero-wealth-card {
+        padding: 16px;
+        gap: 14px;
+        border-radius: var(--radius-xl);
+    }
+
+    .hero-amount {
+        font-size: clamp(1.65rem, 7.2vw, 2.2rem);
+        word-break: break-word;
+    }
+
+    .hero-actions {
+        flex-wrap: wrap;
+        width: 100%;
+    }
+
+    .hero-actions .btn {
+        flex: 1 1 auto;
+    }
+
+    /* 关键指标双列紧凑排布 */
+    .hero-metrics-grid,
+    .profit-summary-bar,
+    .rate-cards,
+    .audit-kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+    }
+
+    .audit-kpi-grid > .metric-tile:nth-child(5):last-child {
+        grid-column: 1 / -1;
+    }
+
+    .metric-tile {
+        padding: 11px 12px;
+        gap: 5px;
+        border-radius: var(--radius-lg);
+        min-width: 0;
+    }
+
+    .metric-tile-label {
+        font-size: 0.72rem;
+    }
+
+    .metric-tile-value {
+        font-size: 1.15rem;
+        word-break: break-word;
+    }
+
+    .metric-tile-sub {
+        font-size: 0.7rem;
+        line-height: 1.35;
+    }
+
+    .profit-summary-bar {
+        padding: 10px 12px;
+    }
+
+    .profit-summary-item strong {
+        font-size: 0.92rem;
+    }
+
+    .audit-sub-summary {
+        gap: 8px 14px;
+        padding: 10px 12px;
+        font-size: 0.74rem;
+    }
+
+    /* 图表与分段控件 */
+    .chart-container {
+        height: 220px;
+    }
+
+    .chart-container-tall {
+        height: 235px;
+    }
+
+    .chart-legend {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px 10px;
+    }
+
+    .trend-controls {
+        width: 100%;
+        justify-content: space-between;
+    }
+
+    .segmented-btn {
+        padding: 6px 10px;
+        font-size: 0.74rem;
+        flex-shrink: 0;
+    }
+
+    .sync-pill {
+        max-width: 100%;
+        font-size: 0.72rem;
+        padding: 5px 10px;
+    }
+
+    /* 表格与表单适配 */
+    .hide-mobile {
+        display: none !important;
+    }
+
+    .table th,
+    .table td {
+        padding: 9px 8px;
+        font-size: 0.78rem;
+    }
+
+    .table th,
+    .table td.text-right {
+        white-space: nowrap;
+    }
+
+    .cash-child-row td:first-child {
+        padding-left: 0.85rem;
+    }
+
+    .form-row,
+    .form-row-3 {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 640px) {
+    .mobile-action-grid {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        width: 100%;
+        gap: 8px;
+    }
+
+    .mobile-action-grid .btn,
+    .mobile-action-grid .btn-file-label {
+        width: 100%;
+        padding: 9px 10px;
+        font-size: 0.8rem;
+    }
+
+    .form-input,
+    .form-select,
+    .form-textarea {
+        font-size: 16px;
+    }
+
+    .alert {
+        padding: 10px 12px;
+        font-size: 0.78rem;
+    }
+
+    /* 底部抽屉式弹窗 */
+    .modal-overlay {
+        padding: 0;
+        align-items: flex-end;
+    }
+
+    .modal,
+    .modal-wide {
+        max-width: 100%;
+        max-height: 92dvh;
+        border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
+        border-bottom: none;
+    }
+
+    .modal-header,
+    .modal-body {
+        padding: 14px 16px;
+    }
+
+    .modal-footer {
+        padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+        flex-wrap: wrap;
+    }
+
+    .modal-footer .btn {
+        flex: 1 1 auto;
+    }
+}
+
+@media (max-width: 520px) {
+    .ratio-bar {
+        display: none;
     }
 }
 
@@ -1680,4 +1969,61 @@ code {
 [data-theme="light"] .layout-edit-banner {
     border-color: rgba(37, 99, 235, 0.25);
     background: rgba(37, 99, 235, 0.06);
+}
+
+/* ============================================
+   Broker Ledger Audit Card
+   ============================================ */
+
+.audit-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+    gap: var(--space-3);
+}
+
+.pnl-rank-bar-track {
+    margin-top: 5px;
+    margin-left: auto;
+    width: 110px;
+    height: 4px;
+    border-radius: 9999px;
+    background: var(--color-border);
+    overflow: hidden;
+}
+
+.pnl-rank-bar-fill {
+    height: 100%;
+    border-radius: 9999px;
+    transition: width 0.24s ease;
+}
+
+.pnl-rank-bar-fill.up {
+    background: var(--color-danger);
+}
+
+.pnl-rank-bar-fill.down {
+    background: var(--color-success);
+}
+
+.audit-sub-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-lg);
+    background: var(--color-background-tertiary);
+    border: 1px solid var(--color-border);
+    font-size: var(--font-size-xs);
+    color: var(--color-text-secondary);
+}
+
+.audit-sub-summary strong {
+    color: var(--color-text-primary);
+    font-family: var(--font-mono);
+}
+
+@media (max-width: 1024px) {
+    .audit-kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
 }

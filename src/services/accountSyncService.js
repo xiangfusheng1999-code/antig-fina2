@@ -8,7 +8,30 @@ import { searchStocks } from './stockApi.js';
 /** @brief 默认账户名称 */
 export const DEFAULT_ACCOUNT = '默认账户';
 
-/** @brief 短债/货币市场类 ETF 白名单（自动归类为国债防御资产并保持实时行情刷新） */
+/** @brief 统一后的现金及等价物大类名称 */
+export const CASH_EQUIVALENT_MARKET = '现金及等价物';
+
+/**
+ * @brief 判断给定市场名称是否属于现金及现金等价物大类（兼容历史“现金”与“国债”）
+ * @param {string|null|undefined} market 市场名称
+ * @return {boolean} 是否归属现金及等价物大类
+ */
+export function isCashEquivalentMarket(market) {
+    return ['现金', '国债', '现金等价物', CASH_EQUIVALENT_MARKET].includes(String(market || '').trim());
+}
+
+/**
+ * @brief 将市场名称归一化（所有现金/国债/短债归口为“现金及等价物”）
+ * @param {string|null|undefined} market 原始市场名称
+ * @return {string} 归一化后的市场名称
+ */
+export function normalizeMarketCategory(market) {
+    const trimmed = String(market || '').trim();
+    if (!trimmed) return '美股';
+    return isCashEquivalentMarket(trimmed) ? CASH_EQUIVALENT_MARKET : trimmed;
+}
+
+/** @brief 短债/货币市场类 ETF 白名单（自动归类为现金及等价物并保持实时行情刷新） */
 export const BOND_CASH_ETF_SYMBOLS = new Set([
     'SGOV',
     'BIL',
@@ -65,13 +88,88 @@ export const PRESET_ACCOUNTS = [
 ];
 
 /**
- * @brief 规范化所属账户名称
- * @param {string} account 原始账户名称
- * @return {string} 去除首尾空白后的账户名，空值回退为“默认账户”
+ * @brief 从账号/客户号字符串中提取脱敏尾号（最多取后 4 位字母或数字）
+ * @param {string|number|null|undefined} rawId 原始账号、客户号或脱敏字符串（如 U17193883、88****1234）
+ * @return {string} 提取出的大写尾号，无效时返回空字符串
  */
-export function normalizeAccountName(account) {
-    const trimmed = String(account || '').trim();
-    return trimmed || DEFAULT_ACCOUNT;
+export function extractAccountSuffix(rawId) {
+    const cleaned = String(rawId || '')
+        .trim()
+        .replace(/[\s*\-_.()（）]/g, '')
+        .replace(/[^A-Za-z0-9]/g, '');
+    if (!cleaned) return '';
+    return (cleaned.length > 4 ? cleaned.slice(-4) : cleaned).toUpperCase();
+}
+
+/**
+ * @brief 将包含券商与尾号的账户标签拆解为 { broker, suffix } 结构
+ * @details 兼容 “东吴证券(1234)”、“东吴证券（1234）”、“东吴证券 1234”、“东吴证券-1234”、“平安证券尾号5678” 等格式
+ * @param {string|null|undefined} account 账户标签文本
+ * @return {{ broker: string, suffix: string }} 解析后的券商名称与尾号
+ */
+export function parseAccountLabel(account) {
+    const raw = String(account || '').trim();
+    if (!raw || raw === DEFAULT_ACCOUNT) {
+        return { broker: DEFAULT_ACCOUNT, suffix: '' };
+    }
+
+    const parenMatch = raw.match(/^(.+?)[(（]\s*(?:尾号[:：]?\s*)?([A-Za-z0-9*\-]{1,12})\s*[)）]$/);
+    if (parenMatch) {
+        const broker = parenMatch[1].trim() || DEFAULT_ACCOUNT;
+        const suffix = extractAccountSuffix(parenMatch[2]);
+        return { broker, suffix: broker === DEFAULT_ACCOUNT ? '' : suffix };
+    }
+
+    const tailWordMatch = raw.match(/^(.+?)\s*尾号[:：]?\s*([A-Za-z0-9*\-]{2,12})$/);
+    if (tailWordMatch) {
+        const broker = tailWordMatch[1].trim() || DEFAULT_ACCOUNT;
+        const suffix = extractAccountSuffix(tailWordMatch[2]);
+        return { broker, suffix: broker === DEFAULT_ACCOUNT ? '' : suffix };
+    }
+
+    const sepNumMatch = raw.match(/^(.+?)[\s\-_]+([*A-Za-z]{0,4}\d{3,8})$/);
+    if (sepNumMatch) {
+        const broker = sepNumMatch[1].trim() || DEFAULT_ACCOUNT;
+        const suffix = extractAccountSuffix(sepNumMatch[2]);
+        return { broker, suffix: broker === DEFAULT_ACCOUNT ? '' : suffix };
+    }
+
+    return { broker: raw, suffix: '' };
+}
+
+/**
+ * @brief 按统一格式拼接标准账户名称（如 “IBKR(3883)”、“东吴证券(1234)”）
+ * @param {string|null|undefined} broker 券商或平台名称（允许自带尾号）
+ * @param {string|null|undefined} [suffix=''] 客户号/账号尾号（传入时优先生效）
+ * @return {string} 标准化后的账户名称
+ */
+export function formatAccountName(broker, suffix = '') {
+    const parsed = parseAccountLabel(broker);
+    const cleanBroker = parsed.broker;
+    if (!cleanBroker || cleanBroker === DEFAULT_ACCOUNT) {
+        return DEFAULT_ACCOUNT;
+    }
+    const cleanSuffix = extractAccountSuffix(suffix) || parsed.suffix;
+    return cleanSuffix ? `${cleanBroker}(${cleanSuffix})` : cleanBroker;
+}
+
+/**
+ * @brief 规范化所属账户名称（自动标准化尾号格式为 “券商名(尾号)”）
+ * @param {string} account 原始账户名称
+ * @param {string} [suffix=''] 可选账号尾号
+ * @return {string} 标准化后的账户名，空值回退为“默认账户”
+ */
+export function normalizeAccountName(account, suffix = '') {
+    return formatAccountName(account, suffix);
+}
+
+/**
+ * @brief 判断账户是否属于 IBKR 盈透证券账户（兼容 “IBKR” 与 “IBKR(3883)”）
+ * @param {string|null|undefined} account 账户名称
+ * @return {boolean} 是否为 IBKR 账户
+ */
+export function isIbkrAccount(account) {
+    return parseAccountLabel(account).broker.toUpperCase() === 'IBKR';
 }
 
 /**
@@ -104,16 +202,37 @@ export function normalizeSymbolKey(symbol, market = '') {
 
 /**
  * @brief 生成同一账户内资产的唯一匹配键
+ * @details 对无代码现金资产剥离前导券商前缀，使无尾号旧现金升级带尾号时可原地匹配
  * @param {Object} item 资产对象
  * @return {string} 唯一匹配键
  */
 export function buildAssetMatchKey(item) {
-    const market = item.market || '美股';
+    const market = normalizeMarketCategory(item.market || '美股');
     const symKey = normalizeSymbolKey(item.symbol, market);
     if (symKey) {
         return `SYM:${symKey}`;
     }
-    const nameKey = String(item.name || '').trim().toLowerCase();
+
+    let nameKey = String(item.name || '').trim().toLowerCase();
+    if (market === CASH_EQUIVALENT_MARKET) {
+        const accRaw = String(item.account || '').trim();
+        const accBroker = parseAccountLabel(accRaw).broker;
+        const prefixes = [accRaw, accBroker]
+            .filter(p => p && p !== DEFAULT_ACCOUNT)
+            .sort((a, b) => b.length - a.length);
+        for (const prefix of prefixes) {
+            const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const stripped = nameKey.replace(
+                new RegExp(`^${escaped}(?:\\s*[(（][^()（）]*[)）])?[\\s·:：\\-]*`, 'i'),
+                ''
+            ).trim();
+            if (stripped && /(现金|cash)$/i.test(stripped)) {
+                nameKey = stripped;
+                break;
+            }
+        }
+    }
+
     return `NAME:${market}::${nameKey}`;
 }
 
@@ -148,15 +267,24 @@ function parseXmlAttributes(attrString) {
 
 /**
  * @brief 解析 IBKR Flex Query 返回的 XML 报表为标准资产列表
- * @details 自动提取 OpenPosition（合并同代码多笔 Lot）与 CashReportCurrency 多币种现金余额
+ * @details 自动提取 FlexStatement accountId 后 4 位拼装为 IBKR(尾号)，并合并 OpenPosition 与 CashReportCurrency
  * @param {string} xmlText IBKR Flex XML 原文
  * @param {string} [account='IBKR'] 目标所属账户
  * @return {Array<Object>} 标准化待同步资产列表
  */
 export function parseIbkrFlexXml(xmlText, account = 'IBKR') {
-    const targetAccount = normalizeAccountName(account);
     const items = [];
     const text = String(xmlText || '');
+
+    const stmtAttrMatch = text.match(/<FlexStatement\b([^>]*)>/i);
+    const stmtAttrs = stmtAttrMatch ? parseXmlAttributes(stmtAttrMatch[1]) : {};
+    const fallbackAcctMatch = text.match(/\baccountId\s*=\s*"([^"]+)"/i);
+    const xmlAccountId = stmtAttrs.accountId || fallbackAcctMatch?.[1] || '';
+    const parsedInputAcc = parseAccountLabel(account);
+    const resolvedBroker = parsedInputAcc.broker === DEFAULT_ACCOUNT ? 'IBKR' : parsedInputAcc.broker;
+    const targetAccount = parsedInputAcc.suffix
+        ? normalizeAccountName(account)
+        : formatAccountName(resolvedBroker, extractAccountSuffix(xmlAccountId));
 
     // 1. 解析持仓明细 <OpenPosition ... />
     const posRegex = /<OpenPosition\b([^>]*?)\/?>/gi;
@@ -205,13 +333,13 @@ export function parseIbkrFlexXml(xmlText, account = 'IBKR') {
         if (assetCategory === 'OPT') type = '期权';
         else if (assetCategory === 'FUND' || assetCategory === 'ETF') type = '基金';
         else if (assetCategory === 'BOND') {
-            market = '国债';
+            market = CASH_EQUIVALENT_MARKET;
             type = '债券';
         }
 
         if (isBondCashEtfSymbol(symbol)) {
-            market = '国债';
-            type = '短债ETF';
+            market = CASH_EQUIVALENT_MARKET;
+            type = '现金等价物';
         }
 
         const rawCostPrice = parseFloat(attrs.costBasisPrice);
@@ -255,7 +383,7 @@ export function parseIbkrFlexXml(xmlText, account = 'IBKR') {
         items.push({
             name: `${targetAccount} ${rawCurr}现金`,
             symbol: null,
-            market: '现金',
+            market: CASH_EQUIVALENT_MARKET,
             currency,
             quantity: Math.round(endingCash * 100) / 100,
             price: 1,
@@ -419,15 +547,19 @@ export function parseQuickHoldingsText(text, account = DEFAULT_ACCOUNT) {
         const isBond = !symbol && /国债|债|bond/i.test(rawName);
 
         const isBondCashEtf = isBondCashEtfSymbol(symbol);
+        let type = '股票';
         if (isBondCashEtf) {
-            market = '国债';
+            market = CASH_EQUIVALENT_MARKET;
             currency = currency || (/\.(SS|SZ)$/i.test(symbol || '') ? 'CNY' : 'USD');
+            type = '现金等价物';
         } else if (isBond) {
-            market = '国债';
+            market = CASH_EQUIVALENT_MARKET;
             currency = currency || 'CNY';
+            type = '债券';
         } else if (isCash) {
-            market = '现金';
+            market = CASH_EQUIVALENT_MARKET;
             currency = currency || 'CNY';
+            type = '现金';
         } else {
             market = market || '美股';
             currency = currency || (market === 'A股' ? 'CNY' : (market === '港股' ? 'HKD' : 'USD'));
@@ -435,7 +567,7 @@ export function parseQuickHoldingsText(text, account = DEFAULT_ACCOUNT) {
 
         const price = numericTokens.length >= 2
             ? numericTokens[1]
-            : (!isBondCashEtf && (market === '现金' || market === '国债') ? 1 : 0);
+            : (!isBondCashEtf && market === CASH_EQUIVALENT_MARKET ? 1 : 0);
 
         const displayName = rawName
             ? (symbol && !rawName.toUpperCase().includes(symbol) ? `${symbol} - ${rawName}` : rawName)
@@ -448,9 +580,7 @@ export function parseQuickHoldingsText(text, account = DEFAULT_ACCOUNT) {
             currency,
             quantity,
             price: Number.isFinite(price) ? price : 0,
-            type: isBondCashEtf
-                ? '短债ETF'
-                : (market === '现金' ? '现金' : (market === '国债' ? '债券' : '股票')),
+            type,
             account: targetAccount
         });
     }
@@ -477,18 +607,26 @@ export function mergeIncomingItems(items = [], targetAccount = DEFAULT_ACCOUNT, 
         const initialMarket = raw.market || '美股';
         const symbol = normalizeSymbolKey(raw.symbol, initialMarket);
         const isBondCashEtf = isBondCashEtfSymbol(symbol);
-        const isLegacyCashEquiv = !isBondCashEtf && initialMarket === '现金等价物';
-        const market = isBondCashEtf ? '国债' : (isLegacyCashEquiv ? '现金' : initialMarket);
+        const market = isBondCashEtf || isCashEquivalentMarket(initialMarket)
+            ? CASH_EQUIVALENT_MARKET
+            : initialMarket;
         const defaultCurrency = /\.(SS|SZ)$/i.test(symbol || '') || market === 'A股'
             ? 'CNY'
             : (market === '港股' ? 'HKD' : 'USD');
         const currency = raw.currency || defaultCurrency;
         const quantity = Number(raw.quantity) || 0;
         const price = Number(raw.price) || 0;
-        if (quantity <= 0) continue;
+        // 无代码现金允许负余额（如 IBKR 融资欠款），非现金或带代码资产要求数量 > 0
+        const allowNegativeCash = market === CASH_EQUIVALENT_MARKET && !symbol;
+        if (allowNegativeCash ? Math.abs(quantity) <= 0.01 : quantity <= 0) continue;
 
         const rawCostPrice = Number(raw.costPrice);
         const rawUnrealizedPnl = Number(raw.unrealizedPnl);
+        const resolvedType = isBondCashEtf
+            ? '现金等价物'
+            : (market === CASH_EQUIVALENT_MARKET
+                ? (raw.type === '短债ETF' ? '现金等价物' : (raw.type || (initialMarket === '国债' ? '债券' : '现金')))
+                : (raw.type || '股票'));
 
         const normalized = {
             name: String(raw.name || symbol || '未命名资产').trim(),
@@ -497,9 +635,7 @@ export function mergeIncomingItems(items = [], targetAccount = DEFAULT_ACCOUNT, 
             currency,
             quantity: Math.round(quantity * 10000) / 10000,
             price: Math.round(price * 10000) / 10000,
-            type: isBondCashEtf
-                ? '短债ETF'
-                : (isLegacyCashEquiv ? '现金等价物' : (raw.type || (market === '现金' ? '现金' : (market === '国债' ? '债券' : '股票')))),
+            type: resolvedType,
             account,
             ...(raw.source ? { source: raw.source } : {}),
             ...(Number.isFinite(rawCostPrice) && rawCostPrice > 0
@@ -533,9 +669,17 @@ export function mergeIncomingItems(items = [], targetAccount = DEFAULT_ACCOUNT, 
  */
 export function computeAccountDiff(existingAssets = [], incomingItems = [], account = DEFAULT_ACCOUNT) {
     const targetAccount = normalizeAccountName(account);
-    const scopedExisting = existingAssets.filter(
-        asset => normalizeAccountName(asset.account) === targetAccount
-    );
+    const { broker: targetBroker, suffix: targetSuffix } = parseAccountLabel(targetAccount);
+    const otherSuffixedExists = Boolean(targetSuffix) && existingAssets.some(asset => {
+        const parsed = parseAccountLabel(asset.account);
+        return parsed.broker === targetBroker && parsed.suffix && parsed.suffix !== targetSuffix;
+    });
+    // 当目标账户带尾号且云端不存在同券商其他尾号子账户时，平滑原地升级无尾号旧账户记录
+    const scopedExisting = existingAssets.filter(asset => {
+        const norm = normalizeAccountName(asset.account);
+        if (norm === targetAccount) return true;
+        return Boolean(targetSuffix) && !otherSuffixedExists && norm === targetBroker;
+    });
     const mergedIncoming = mergeIncomingItems(incomingItems, targetAccount);
 
     const existingMap = new Map();
@@ -592,13 +736,14 @@ export function computeAccountDiff(existingAssets = [], incomingItems = [], acco
         const nameChanged = String(oldAsset.name || '').trim() !== incoming.name;
         const marketChanged = (oldAsset.market || '') !== incoming.market;
         const typeChanged = (oldAsset.type || '') !== incoming.type;
+        const accountChanged = normalizeAccountName(oldAsset.account) !== targetAccount;
 
         const nextPayload = {
             ...incoming,
             price: incoming.price > 0 ? incoming.price : (Number(oldAsset.price) || 0)
         };
 
-        if (migratedFromDefault || qtyChanged || priceChanged || nameChanged || marketChanged || typeChanged) {
+        if (migratedFromDefault || accountChanged || qtyChanged || priceChanged || nameChanged || marketChanged || typeChanged) {
             updated.push({ existing: oldAsset, incoming: nextPayload });
         } else {
             unchanged.push({ existing: oldAsset, incoming: nextPayload });
@@ -608,7 +753,7 @@ export function computeAccountDiff(existingAssets = [], incomingItems = [], acco
     const removed = scopedExisting.filter(asset => !matchedKeys.has(buildAssetMatchKey(asset)));
 
     // 美股持仓全部以 IBKR 为准：同步 IBKR 时一并清理“默认账户”中已清仓的旧美股记录
-    if (targetAccount === 'IBKR') {
+    if (isIbkrAccount(targetAccount)) {
         for (const asset of existingAssets) {
             if (
                 normalizeAccountName(asset.account) === DEFAULT_ACCOUNT
@@ -733,7 +878,7 @@ export async function enrichHoldingsWithStockApi(items = [], searchFn = searchSt
     const enriched = [];
 
     for (const item of items) {
-        if (!item || item.market === '现金' || item.market === '国债' || item.type === '现金' || item.type === '债券') {
+        if (!item || isCashEquivalentMarket(item.market) || item.type === '现金' || item.type === '债券') {
             enriched.push(item);
             continue;
         }
@@ -760,11 +905,11 @@ export async function enrichHoldingsWithStockApi(items = [], searchFn = searchSt
 
         let nextType = item.type;
         if (isBondCashEtfSymbol(nextSymbol)) {
-            nextMarket = '国债';
-            nextType = '短债ETF';
-        } else if (nextMarket === '现金等价物') {
-            nextMarket = '现金';
+            nextMarket = CASH_EQUIVALENT_MARKET;
             nextType = '现金等价物';
+        } else if (isCashEquivalentMarket(nextMarket)) {
+            nextMarket = CASH_EQUIVALENT_MARKET;
+            nextType = nextType || '现金';
         }
 
         const displayName = nextSymbol
@@ -948,24 +1093,25 @@ export async function parseHoldingsFromImages(files = [], account = DEFAULT_ACCO
     const encodedImages = await Promise.all(Array.from(files).map(compressImageToBase64));
 
     const prompt = [
-        '请识别以下券商或理财软件持仓截图中的所有资产记录（包括股票、ETF/基金、期权、可用现金余额、国债），仅返回一个合法 JSON 数组，不要包含任何解释性文字。',
-        '每张截图顶部可能显示不同券商名称（如“东吴证券”“平安证券”“东方财富”“同花顺”“富途”“长桥”“IBKR”“招商银行”等），请把每条记录所属券商填入 account 字段。',
+        '请识别以下券商或理财软件持仓截图中的所有资产记录（包括股票、ETF/基金、期权、可用现金余额、国债/货基），仅返回一个合法 JSON 数组，不要包含任何解释性文字。',
+        '每张截图顶部可能显示不同券商名称（如“东吴证券”“平安证券”“东方财富”“同花顺”“富途”“长桥”“IBKR”“招商银行”等）及客户号/资金账号（常见脱敏形式如 88****1234 或末尾4位数字），请把每条记录所属券商填入 account，并把账号后 4 位填入 accountSuffix。',
         '针对国内同花顺/券商 App 持仓截图，请严格遵守以下提取规则：',
         '1. 「持仓/可用」列上方数字是持仓股数，下方数字是可卖股数：quantity 必须取上方持仓股数。',
         '2. 「成本/现价」列上方数字是成本价（可填 costPrice），下方数字是当前市价：price 必须取下方现价，不要把左侧人民币“市值”当成单价。',
         '3. 名称旁带“沪港”“深港”或现价带“HK$”的港股通标的：market 必须填 "港股"，currency 必须填 "HKD"，price 填港币现价纯数字（去掉 HK$）。',
-        '4. 账户顶部的“可用”资金余额（非“总资产”，非“总市值”）：请提取为 1 条现金资产，name 填 "<账户名> CNY现金"（如 "东吴证券 CNY现金"），symbol 填 null，market 填 "现金"，currency 填 "CNY"，quantity 填可用金额数字，price 填 1，type 填 "现金"。注意“可用”和“可取”是同一笔钱的不同口径，只记录“可用”1 条，严禁重复提取！',
+        '4. 账户顶部的“可用”资金余额（非“总资产”，非“总市值”）：请提取为 1 条现金资产，name 填 "<账户名> CNY现金"（如 "东吴证券 CNY现金"），symbol 填 null，market 填 "现金及等价物"，currency 填 "CNY"，quantity 填可用金额数字，price 填 1，type 填 "现金"。注意“可用”和“可取”是同一笔钱的不同口径，只记录“可用”1 条，严禁重复提取！',
         '每个元素必须包含以下字段：',
         '- account: 识别出的券商/平台名（识别不到填 null）',
+        '- accountSuffix: 截图顶部或账户栏显示的客户号/资金账号后 4 位数字（如 88****1234 提取 "1234"，无则填 null）',
         '- name: 资产名称（如“福耀玻璃”、“海康威视”、“古茗”、“东吴证券 CNY现金”）',
         '- symbol: 标准证券代码（A股6位如 600660.SS / 002415.SZ；港股5位如 01364.HK；美股大写如 AAPL；截图未显示代码或现金时填 null）',
-        '- market: 仅限以下之一："A股"、"美股"、"港股"、"现金"、"国债"（像 SGOV/BIL/SHV/USFR/TFLO/BOXX/511880 等超短期国债或货币基金 ETF 归为 market: "国债"、type: "短债ETF"）',
+        '- market: 仅限以下之一："A股"、"美股"、"港股"、"现金及等价物"（可用现金余额以及 SGOV/BIL/SHV/USFR/TFLO/BOXX/511880/511990 等超短期国债或货币基金 ETF 均归为 market: "现金及等价物"）',
         '- currency: 仅限以下之一："CNY"、"USD"、"HKD"',
         '- quantity: 持仓股数/份数（纯数字；现金余额填金额数字）',
         '- price: 当前单价/现价（纯数字；现金填 1）',
         '- costPrice: 成本价（纯数字，无则省略或填 null）',
         '- unrealizedPnl: 持仓盈亏（纯数字，无则省略或填 null）',
-        '- type: 资产类型（如“股票”、“基金”、“现金”、“债券”）',
+        '- type: 资产类型（纯现金填“现金”，短债/货基 ETF 填“现金等价物”，其余填“股票”或“基金”）',
         '请严格保证数字准确，忽略总资产、总市值、总盈亏、当日参考盈亏与表头汇总信息。'
     ].join('\n');
 
@@ -1010,13 +1156,26 @@ export async function parseHoldingsFromImages(files = [], account = DEFAULT_ACCO
     }
 
     const fallbackAccount = normalizeAccountName(account);
+    const fallbackSuffix = parseAccountLabel(fallbackAccount).suffix;
     const prepared = parsed.map(item => {
         const detectedAcc = String(item?.account || '').trim();
+        const detectedSuffix = extractAccountSuffix(item?.accountSuffix);
         const targetAcc = autoDetectAccount && detectedAcc && detectedAcc !== DEFAULT_ACCOUNT
-            ? detectedAcc
-            : fallbackAccount;
+            ? normalizeAccountName(detectedAcc, detectedSuffix)
+            : normalizeAccountName(fallbackAccount, detectedSuffix || fallbackSuffix);
+
+        let nextName = item?.name;
+        const { broker: accBroker } = parseAccountLabel(targetAcc);
+        if (!item?.symbol && isCashEquivalentMarket(item?.market) && nextName && accBroker !== DEFAULT_ACCOUNT) {
+            const rawStr = String(nextName).trim();
+            if (rawStr.startsWith(accBroker) && !rawStr.startsWith(targetAcc)) {
+                nextName = targetAcc + rawStr.slice(accBroker.length);
+            }
+        }
+
         return {
             ...item,
+            name: nextName,
             account: targetAcc,
             source: 'screenshot_ai'
         };

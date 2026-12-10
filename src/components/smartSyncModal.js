@@ -10,6 +10,9 @@ import {
     PRESET_ACCOUNTS,
     DEFAULT_ACCOUNT,
     normalizeAccountName,
+    parseAccountLabel,
+    formatAccountName,
+    extractAccountSuffix,
     parseQuickHoldingsText,
     parseIbkrFlexXml,
     diagnoseIbkrFlexXml,
@@ -18,6 +21,16 @@ import {
     computeMultiAccountDiffs,
     applyAccountDiff
 } from '../services/accountSyncService.js';
+import {
+    parseIbkrActivityCsv,
+    deduplicateLedgerEntries,
+    validateIbkrStatements
+} from '../services/ibkrStatementParser.js';
+import {
+    parseDongwuStatementXlsx,
+    validateDongwuStatements
+} from '../services/dongwuStatementParser.js';
+import { ledgerService } from '../services/ledgerService.js';
 
 const GEMINI_KEY_STORAGE = 'fina-gemini-api-key';
 const IBKR_STORAGE = 'fina-ibkr-flex';
@@ -55,20 +68,23 @@ function loadSavedIbkrCreds() {
 /**
  * @brief 打开智能持仓同步弹窗
  * @param {Function|null} [onSynced=null] 同步完成后的刷新回调
+ * @param {Object} [options={}] 弹窗配置选项
+ * @param {'image'|'text'|'ibkr'} [options.initialTab='image'] 默认激活的标签页
  */
-export function showSmartSyncModal(onSynced = null) {
+export function showSmartSyncModal(onSynced = null, options = {}) {
     const existing = document.querySelector('#smart-sync-modal');
     if (existing) existing.remove();
 
     const savedKey = loadSavedGeminiKey();
     const savedIbkr = loadSavedIbkrCreds();
 
-    let activeTab = 'image';
+    let activeTab = ['image', 'text', 'ibkr'].includes(options.initialTab) ? options.initialTab : 'image';
     let selectedFiles = [];
     let incomingItems = [];
     let currentDiffs = [];
     let cachedExistingAssets = null;
     let keyDirty = false;
+    let pendingLedgerPayload = null;
 
     const overlay = document.createElement('div');
     overlay.className = 'modal-overlay';
@@ -88,12 +104,18 @@ export function showSmartSyncModal(onSynced = null) {
 
           <!-- 目标账户选择 + 方式切换 -->
           <div class="form-row" style="align-items: end;">
-            <div class="form-group">
-              <label class="form-label" for="sync-account-input">目标所属账户（仅更新该账户，绝不动其他平台）</label>
-              <input type="text" class="form-input" id="sync-account-input" list="sync-account-presets" value="${DEFAULT_ACCOUNT}" placeholder="选择或输入账户名，如 IBKR / 富途 / 招行">
-              <datalist id="sync-account-presets">
-                ${PRESET_ACCOUNTS.map(acc => `<option value="${acc}"></option>`).join('')}
-              </datalist>
+            <div class="form-row" style="gap: 8px;">
+              <div class="form-group">
+                <label class="form-label" for="sync-account-broker">目标券商 / 平台</label>
+                <input type="text" class="form-input" id="sync-account-broker" list="sync-account-presets" value="${DEFAULT_ACCOUNT}" placeholder="如 IBKR / 东吴证券 / 平安证券">
+                <datalist id="sync-account-presets">
+                  ${PRESET_ACCOUNTS.map(acc => `<option value="${acc}"></option>`).join('')}
+                </datalist>
+              </div>
+              <div class="form-group" style="max-width: 145px;">
+                <label class="form-label" for="sync-account-suffix">尾号（选填）</label>
+                <input type="text" class="form-input font-mono" id="sync-account-suffix" maxlength="8" placeholder="如 3883 / 1234">
+              </div>
             </div>
             <div class="form-group">
               <label class="form-label">数据来源</label>
@@ -119,7 +141,7 @@ export function showSmartSyncModal(onSynced = null) {
             <div id="sync-image-previews" class="image-preview-strip hidden"></div>
             <label class="flex items-center gap-2 text-xs text-secondary" style="cursor: pointer;">
               <input type="checkbox" id="sync-auto-detect-account" checked>
-              自动识别每张截图顶部的券商账户（一次上传多张不同券商截图时自动分账户更新）
+              自动识别每张截图顶部的券商名称与客户号尾号（多张不同券商截图时自动分账户更新）
             </label>
             <div class="form-row" style="align-items: end;">
               <div class="form-group">
@@ -170,9 +192,15 @@ export function showSmartSyncModal(onSynced = null) {
                   <span>导入 IBKR XML 文件</span>
                   <input type="file" id="sync-ibkr-xml-file" accept=".xml,text/xml">
                 </label>
+                <label class="btn btn-secondary btn-sm btn-file-label" for="sync-ibkr-csv-files" title="上传 IBKR 活动报表 CSV 或东吴证券单户对账单 XLSX（自动校验连续性并去重写入云端账本）">
+                  ${icons.upload}
+                  <span>导入对账单 (IBKR CSV / 东吴 XLSX)</span>
+                  <input type="file" id="sync-ibkr-csv-files" accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple>
+                </label>
                 <button type="button" class="btn btn-primary" id="sync-run-ibkr-btn">拉取 IBKR 最新持仓</button>
               </div>
             </div>
+            <div id="ibkr-ledger-preview" class="hidden" style="border: 1px solid var(--color-border); border-radius: var(--radius-lg); padding: 12px; background: var(--color-background-tertiary);"></div>
           </div>
 
           <!-- 统一 Diff 预览区 -->
@@ -212,8 +240,40 @@ export function showSmartSyncModal(onSynced = null) {
     requestAnimationFrame(() => overlay.classList.add('active'));
 
     const feedbackEl = overlay.querySelector('#sync-feedback');
-    const accountInput = overlay.querySelector('#sync-account-input');
+    const accountBrokerInput = overlay.querySelector('#sync-account-broker');
+    const accountSuffixInput = overlay.querySelector('#sync-account-suffix');
+    const accountDatalist = overlay.querySelector('#sync-account-presets');
     const autoDetectChk = overlay.querySelector('#sync-auto-detect-account');
+
+    /**
+     * @brief 读取当前选中的标准目标账户名称（含尾号，如 IBKR(3883)）
+     * @return {string} 标准化后的账户名称
+     */
+    const getSelectedTargetAccount = () => formatAccountName(
+        accountBrokerInput.value,
+        extractAccountSuffix(accountSuffixInput.value)
+    );
+
+    /**
+     * @brief 根据完整账户字符串反向拆分填充“券商 + 尾号”两栏
+     * @param {string} accountLabel 完整账户名
+     */
+    const setTargetAccountInputs = (accountLabel) => {
+        const parsed = parseAccountLabel(accountLabel);
+        accountBrokerInput.value = parsed.broker;
+        accountSuffixInput.value = parsed.suffix;
+    };
+
+    // 异步补充云端已有的带尾号账户选项
+    assetService.getAll().then(allAssets => {
+        cachedExistingAssets = allAssets;
+        if (!overlay.isConnected || !accountDatalist) return;
+        const merged = Array.from(new Set([
+            ...allAssets.map(a => normalizeAccountName(a.account)).filter(Boolean),
+            ...PRESET_ACCOUNTS
+        ]));
+        accountDatalist.innerHTML = merged.map(acc => `<option value="${acc}"></option>`).join('');
+    }).catch(() => {});
     const geminiKeyInput = overlay.querySelector('#sync-gemini-key');
     const geminiStatusEl = overlay.querySelector('#sync-gemini-status');
     const diffSection = overlay.querySelector('#sync-diff-section');
@@ -285,7 +345,7 @@ export function showSmartSyncModal(onSynced = null) {
         if (!cachedExistingAssets) {
             cachedExistingAssets = await assetService.getAll();
         }
-        const fallbackAccount = normalizeAccountName(accountInput.value);
+        const fallbackAccount = getSelectedTargetAccount();
         const isMultiAuto = activeTab === 'image' && autoDetectChk?.checked;
 
         currentDiffs = isMultiAuto
@@ -358,29 +418,37 @@ export function showSmartSyncModal(onSynced = null) {
         }).join('');
     };
 
+    /**
+     * @brief 切换当前激活的数据来源标签页
+     * @param {'image'|'text'|'ibkr'} tabName 目标标签页
+     */
+    const activateTab = (tabName) => {
+        activeTab = tabName;
+        overlay.querySelectorAll('[data-sync-tab]').forEach(b => b.classList.toggle('active', b.dataset.syncTab === activeTab));
+        overlay.querySelector('#sync-panel-image').classList.toggle('hidden', activeTab !== 'image');
+        overlay.querySelector('#sync-panel-text').classList.toggle('hidden', activeTab !== 'text');
+        overlay.querySelector('#sync-panel-ibkr').classList.toggle('hidden', activeTab !== 'ibkr');
+
+        if (activeTab === 'ibkr') {
+            const curBroker = accountBrokerInput.value.trim();
+            if (!curBroker || curBroker === DEFAULT_ACCOUNT) {
+                accountBrokerInput.value = 'IBKR';
+            }
+            removeMissingChk.checked = true;
+        } else {
+            removeMissingChk.checked = false;
+        }
+
+        if (incomingItems.length > 0) {
+            refreshDiffPreview();
+        }
+    };
+
     // Tab 切换
     overlay.querySelectorAll('[data-sync-tab]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            activeTab = btn.dataset.syncTab;
-            overlay.querySelectorAll('[data-sync-tab]').forEach(b => b.classList.toggle('active', b === btn));
-            overlay.querySelector('#sync-panel-image').classList.toggle('hidden', activeTab !== 'image');
-            overlay.querySelector('#sync-panel-text').classList.toggle('hidden', activeTab !== 'text');
-            overlay.querySelector('#sync-panel-ibkr').classList.toggle('hidden', activeTab !== 'ibkr');
-
-            if (activeTab === 'ibkr') {
-                if (!accountInput.value.trim() || accountInput.value.trim() === DEFAULT_ACCOUNT) {
-                    accountInput.value = 'IBKR';
-                }
-                removeMissingChk.checked = true;
-            } else {
-                removeMissingChk.checked = false;
-            }
-
-            if (incomingItems.length > 0) {
-                refreshDiffPreview();
-            }
-        });
+        btn.addEventListener('click', () => activateTab(btn.dataset.syncTab));
     });
+    activateTab(activeTab);
 
     // 关闭弹窗
     overlay.querySelector('#sync-modal-close')?.addEventListener('click', closeModal);
@@ -389,8 +457,20 @@ export function showSmartSyncModal(onSynced = null) {
         if (e.target === overlay) closeModal();
     });
 
-    // 账户名称变更时即时重算 Diff
-    accountInput.addEventListener('input', () => {
+    // 账户名称变更时自动拆填带尾号预设项，并即时重算 Diff
+    accountBrokerInput.addEventListener('input', () => {
+        if (/[（(]/.test(accountBrokerInput.value)) {
+            const parsed = parseAccountLabel(accountBrokerInput.value);
+            if (parsed.suffix) {
+                accountBrokerInput.value = parsed.broker;
+                accountSuffixInput.value = parsed.suffix;
+            }
+        }
+        if (incomingItems.length > 0) {
+            refreshDiffPreview();
+        }
+    });
+    accountSuffixInput.addEventListener('input', () => {
         if (incomingItems.length > 0) {
             refreshDiffPreview();
         }
@@ -479,7 +559,7 @@ export function showSmartSyncModal(onSynced = null) {
         btn.disabled = true;
         btn.textContent = 'AI 识别与代码匹配中...';
         try {
-            incomingItems = await parseHoldingsFromImages(selectedFiles, accountInput.value, apiKey, {
+            incomingItems = await parseHoldingsFromImages(selectedFiles, getSelectedTargetAccount(), apiKey, {
                 autoDetectAccount: Boolean(autoDetectChk?.checked),
                 enrichSymbols: true
             });
@@ -498,7 +578,7 @@ export function showSmartSyncModal(onSynced = null) {
     overlay.querySelector('#sync-parse-text-btn').addEventListener('click', async () => {
         hideFeedback();
         const text = overlay.querySelector('#sync-text-input').value;
-        incomingItems = parseQuickHoldingsText(text, accountInput.value);
+        incomingItems = parseQuickHoldingsText(text, getSelectedTargetAccount());
         if (incomingItems.length === 0) {
             showFeedback('未解析到有效持仓行，请参照示例格式输入', 'warning');
             return;
@@ -543,11 +623,14 @@ export function showSmartSyncModal(onSynced = null) {
             if (!resp.ok) {
                 throw new Error(data?.error || `IBKR 拉取失败 (${resp.status})`);
             }
-            incomingItems = parseIbkrFlexXml(data.xml, accountInput.value);
+            incomingItems = parseIbkrFlexXml(data.xml, getSelectedTargetAccount());
             if (incomingItems.length === 0) {
                 const diag = diagnoseIbkrFlexXml(data.xml);
                 showFeedback(diag.message, 'warning');
                 return;
+            }
+            if (incomingItems[0]?.account) {
+                setTargetAccountInputs(incomingItems[0].account);
             }
             await refreshDiffPreview();
             showFeedback(`已从 IBKR 拉取 ${incomingItems.length} 项持仓与现金余额`, 'success');
@@ -566,16 +649,128 @@ export function showSmartSyncModal(onSynced = null) {
         if (!file) return;
         try {
             const xml = await file.text();
-            incomingItems = parseIbkrFlexXml(xml, accountInput.value);
+            incomingItems = parseIbkrFlexXml(xml, getSelectedTargetAccount());
             if (incomingItems.length === 0) {
                 const diag = diagnoseIbkrFlexXml(xml);
                 showFeedback(diag.message, 'warning');
                 return;
             }
+            if (incomingItems[0]?.account) {
+                setTargetAccountInputs(incomingItems[0].account);
+            }
             await refreshDiffPreview();
             showFeedback(`已从 XML 文件解析 ${incomingItems.length} 项持仓与现金余额`, 'success');
         } catch (err) {
             showFeedback(`读取 XML 失败: ${err.message}`, 'danger');
+        } finally {
+            e.target.value = '';
+        }
+    });
+
+    // 上传 IBKR CSV 或东吴证券 XLSX 对账单（支持多文件、日期重叠自动去重与硬护栏校验）
+    const ledgerPreviewEl = overlay.querySelector('#ibkr-ledger-preview');
+    overlay.querySelector('#sync-ibkr-csv-files')?.addEventListener('change', async (e) => {
+        hideFeedback();
+        const files = Array.from(e.target.files || []);
+        if (files.length === 0) return;
+
+        try {
+            const ibkrStatements = [];
+            const dongwuStatements = [];
+            const rawEntries = [];
+
+            for (const file of files) {
+                const lowerName = String(file.name || '').toLowerCase();
+                if (lowerName.endsWith('.xlsx')) {
+                    const buf = await file.arrayBuffer();
+                    const parsed = await parseDongwuStatementXlsx(buf, { fileName: file.name });
+                    dongwuStatements.push(parsed);
+                    rawEntries.push(...parsed.entries);
+                } else {
+                    const text = await file.text();
+                    const parsed = parseIbkrActivityCsv(text, { fileName: file.name });
+                    ibkrStatements.push(parsed);
+                    rawEntries.push(...parsed.entries);
+                }
+            }
+
+            const statements = [...ibkrStatements, ...dongwuStatements];
+            if (statements.length === 0) {
+                showFeedback('未解析到有效券商对账单', 'warning');
+                return;
+            }
+
+            const checks = [];
+            const errors = [];
+            const warnings = [];
+            if (ibkrStatements.length > 0) {
+                const vIbkr = validateIbkrStatements(ibkrStatements);
+                checks.push(...vIbkr.checks);
+                errors.push(...vIbkr.errors);
+                warnings.push(...vIbkr.warnings);
+            }
+            if (dongwuStatements.length > 0) {
+                const vDw = validateDongwuStatements(dongwuStatements);
+                checks.push(...vDw.checks);
+                errors.push(...vDw.errors);
+                warnings.push(...vDw.warnings);
+            }
+
+            const { entries, duplicateCount, totalInput } = deduplicateLedgerEntries(rawEntries);
+
+            if (errors.length > 0) {
+                pendingLedgerPayload = null;
+                ledgerPreviewEl.classList.add('hidden');
+                showFeedback(`护栏校验未通过，已拦截入库：${errors.join('；')}`, 'danger');
+                return;
+            }
+
+            pendingLedgerPayload = { statements, entries };
+            const summaryLine = statements
+                .map(st => {
+                    const sym = st.baseCurrency === 'CNY' ? '¥' : '$';
+                    const dep = Number(st.summary?.navChange?.depositsWithdrawals || 0).toFixed(2);
+                    const nav = Number(st.summary?.endingNav || 0).toFixed(2);
+                    return `${st.account} 净投入 ${sym}${dep} / 期末净值 ${sym}${nav}`;
+                })
+                .join(' ｜ ');
+
+            ledgerPreviewEl.classList.remove('hidden');
+            ledgerPreviewEl.innerHTML = `
+              <div class="flex justify-between items-center gap-2" style="flex-wrap: wrap;">
+                <div class="text-sm">
+                  <span class="badge badge-success">✓ 通过 ${checks.length} 项护栏校验</span>
+                  <span class="ml-2">已解析 <strong>${statements.length}</strong> 份报表，原始流水 ${totalInput} 条，自动去重 ${duplicateCount} 条，净流水 <strong>${entries.length}</strong> 条</span>
+                </div>
+                <button type="button" class="btn btn-primary btn-sm" id="sync-save-ibkr-ledger-btn">确认幂等写入云端账本</button>
+              </div>
+              <div class="text-xs text-secondary mt-2">
+                ${summaryLine}${warnings.length > 0 ? ` · ${warnings.join('；')}` : ''}
+              </div>
+            `;
+
+            ledgerPreviewEl.querySelector('#sync-save-ibkr-ledger-btn')?.addEventListener('click', async (btnEv) => {
+                if (!pendingLedgerPayload) return;
+                const saveBtn = btnEv.currentTarget;
+                saveBtn.disabled = true;
+                saveBtn.textContent = '写入云端中...';
+                try {
+                    const res = await ledgerService.saveStatementsAndLedger(
+                        pendingLedgerPayload.statements,
+                        pendingLedgerPayload.entries
+                    );
+                    showFeedback(`已幂等写入云端账本：${res.statementCount} 份区间报表，${res.ledgerCount} 条流水`, 'success');
+                    ledgerPreviewEl.classList.add('hidden');
+                    pendingLedgerPayload = null;
+                    if (onSynced) await onSynced(res);
+                } catch (err) {
+                    showFeedback(`写入云端账本失败: ${err.message}`, 'danger');
+                    saveBtn.disabled = false;
+                    saveBtn.textContent = '确认幂等写入云端账本';
+                }
+            });
+        } catch (err) {
+            showFeedback(`解析券商对账单失败: ${err.message}`, 'danger');
         } finally {
             e.target.value = '';
         }

@@ -95,7 +95,7 @@ export async function refreshAllPrices(onProgress = null, options = {}) {
             }
         }
 
-        if (!asset.symbol && !['现金', '国债'].includes(asset.market)) {
+        if (!asset.symbol && !['现金', '国债', '现金等价物', '现金及等价物'].includes(asset.market)) {
             const inferred = normalizeSymbol(extractSymbolFromName(asset.name), asset.market);
             if (inferred) {
                 asset.symbol = inferred;

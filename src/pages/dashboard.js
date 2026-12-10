@@ -226,12 +226,12 @@ export async function renderDashboard(container) {
 
         if (primaryTitleEl) primaryTitleEl.textContent = isAccountMode ? '证券账户分布' : '市场分布';
         if (primarySubEl) primarySubEl.textContent = isAccountMode ? '各券商与平台账户净值占比' : '跨市场敞口配置比例';
-        if (holdingTitleEl) holdingTitleEl.textContent = isAccountMode ? '持仓与账户现金分布 (Top 10)' : '持仓分布 (Top 10)';
-        if (holdingSubEl) holdingSubEl.textContent = isAccountMode ? '不同账户的现金分开统计展示' : '各账户现金已合并计算权重';
+        if (holdingTitleEl) holdingTitleEl.textContent = isAccountMode ? '持仓与账户资金分布 (Top 10)' : '持仓分布 (Top 10)';
+        if (holdingSubEl) holdingSubEl.textContent = isAccountMode ? '不同账户的现金及等价物分开展示' : '各账户现金及等价物已合并计算权重';
         if (detailSubEl) {
             detailSubEl.textContent = isAccountMode
-                ? '按证券账户视角排列，不同账户的现金分开展示（前 10 项）'
-                : '按人民币折算市值降序排列，所有账户现金合并展示（前 10 项）';
+                ? '按证券账户视角排列，不同账户的现金与短债分开展示（前 10 项）'
+                : '按人民币折算市值降序排列，所有账户现金及等价物合并展示（前 10 项）';
         }
 
         createPieChart(marketCanvas, viewData.primaryDistribution);
@@ -380,7 +380,23 @@ export async function renderDashboard(container) {
                 : (summary.annualizedReturnPct < 0 ? 'text-success' : 'text-secondary');
         }
 
+        const suspectDates = summary.suspectDates || [];
+        const suspectBannerHtml = suspectDates.length > 0
+            ? `
+              <div class="alert alert-warning mb-3" style="font-size: var(--font-size-xs); align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+                <div class="flex items-center gap-2">
+                  <span class="alert-icon">${icons.warning}</span>
+                  <div>
+                    <strong>护栏提醒</strong>：${suspectDates.join('、')} 检测到未填净转入的单日大额跳变（多因补录历史持仓或未记银证转账），建议前往「管理历史快照」补记 <code>netFlowCNY</code>，或前往<strong>「收益对账」</strong>模块核对官方流水。
+                  </div>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" id="goto-reconciliation-btn">查看收益对账 →</button>
+              </div>
+            `
+            : '';
+
         profitChartWrap.innerHTML = `
+          ${suspectBannerHtml}
           <div class="profit-summary-bar">
             <div class="profit-summary-item">
               <span class="text-secondary">区间累计收益</span>
@@ -401,6 +417,10 @@ export async function renderDashboard(container) {
           </div>
           <div class="chart-container-tall"><canvas id="profit-trend-chart"></canvas></div>
         `;
+
+        profitChartWrap.querySelector('#goto-reconciliation-btn')?.addEventListener('click', () => {
+            window.dispatchEvent(new CustomEvent('navigate', { detail: 'reconciliation' }));
+        });
 
         createProfitTrendChart(
             profitChartWrap.querySelector('#profit-trend-chart'),
@@ -507,7 +527,7 @@ export async function renderDashboard(container) {
             <div class="progress-track">
               <div class="progress-fill safe" style="width: ${Math.min(100, Number(safePct))}%"></div>
             </div>
-            <span class="metric-tile-sub">现金 + 国债 / 短债ETF</span>
+            <span class="metric-tile-sub">现金及等价物（含短债/货基）</span>
           </div>
         </div>
       </div>
@@ -575,10 +595,10 @@ export async function renderDashboard(container) {
           <!-- 分布视角切换 -->
           <div class="flex justify-between items-center mb-4" style="flex-wrap: wrap; gap: 12px;">
             <div class="segmented-control">
-              <button type="button" class="segmented-btn" data-dashboard-group="market">按市场分类（现金合并）</button>
-              <button type="button" class="segmented-btn" data-dashboard-group="account">按证券账户分类（各账户现金分开）</button>
+              <button type="button" class="segmented-btn" data-dashboard-group="market">按市场分类（现金及等价物合并）</button>
+              <button type="button" class="segmented-btn" data-dashboard-group="account">按证券账户分类（各账户分开）</button>
             </div>
-            <span class="text-xs text-secondary">切换分类视角查看跨市场分布或各证券账户独立资金</span>
+            <span class="text-xs text-secondary">切换分类视角查看跨市场分布或各证券账户独立资产</span>
           </div>
 
           <!-- 配置分布饼图 -->
@@ -792,7 +812,7 @@ async function calculateAssetData(assets) {
     const nonCashByAsset = {};
 
     const riskAssets = ['A股', '美股', '港股'];
-    const safeAssets = ['现金', '国债'];
+    const safeAssets = ['现金及等价物', '现金', '国债'];
 
     for (const asset of assets) {
         const value = asset.quantity * asset.price;
@@ -800,7 +820,7 @@ async function calculateAssetData(assets) {
         asset.valueCNY = valueCNY;
 
         totalCNY += valueCNY;
-        const effectiveMarket = isCashAsset(asset) ? '现金' : (asset.market || '其他');
+        const effectiveMarket = isCashAsset(asset) ? '现金及等价物' : (asset.market || '其他');
         byMarket[effectiveMarket] = (byMarket[effectiveMarket] || 0) + valueCNY;
         if (!safeAssets.includes(effectiveMarket)) {
             const assetName = decodeUnicodeEscapes(asset.name);
@@ -912,8 +932,10 @@ function getMarketBadgeColor(market) {
         'A股': 'a-share',
         '美股': 'us-stock',
         '港股': 'hk-stock',
+        '现金及等价物': 'cash',
         '现金': 'cash',
-        '国债': 'bond'
+        '现金等价物': 'cash',
+        '国债': 'cash'
     };
     return colors[market] || 'primary';
 }

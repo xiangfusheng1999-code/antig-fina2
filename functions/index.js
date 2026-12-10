@@ -371,7 +371,8 @@ exports.dailyAssetSnapshot = onSchedule({
     const rate = currency === 'CNY' ? 1 : (Number(rates[currency]) || 1);
     const valueCNY = quantity * price * rate;
     totalCNY += valueCNY;
-    byMarket[market] = (byMarket[market] || 0) + valueCNY;
+    const normalizedMarket = ['现金', '国债', '现金等价物', '现金及等价物'].includes(market) ? '现金及等价物' : market;
+    byMarket[normalizedMarket] = (byMarket[normalizedMarket] || 0) + valueCNY;
   }
 
   const dateKey = new Intl.DateTimeFormat('en-CA', {
