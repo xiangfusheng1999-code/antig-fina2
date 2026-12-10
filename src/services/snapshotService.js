@@ -86,7 +86,7 @@ export const snapshotService = {
     },
 
     /**
-     * @brief 保存或覆盖指定日期的资产快照
+     * @brief 保存或覆盖指定日期的资产快照（传入 byMarket 时整文档覆写以清理历史旧市场键）
      * @param {Object} payload 快照数据（至少包含 date 与 totalCNY）
      * @param {Object} [options={}] 保存选项
      * @param {boolean} [options.preserveNetFlow=false] 是否保留已有文档中的 netFlowCNY
@@ -100,13 +100,19 @@ export const snapshotService = {
         let netFlowCNY = Number(payload.netFlowCNY);
         if (!Number.isFinite(netFlowCNY)) netFlowCNY = 0;
 
-        if (preserveNetFlow) {
+        const hasByMarket = Boolean(payload.byMarket && typeof payload.byMarket === 'object');
+        let existingData = null;
+        if (preserveNetFlow || hasByMarket) {
             const existing = await getDoc(docRef);
             if (existing.exists()) {
-                const existingFlow = Number(existing.data()?.netFlowCNY);
-                if (Number.isFinite(existingFlow)) {
-                    netFlowCNY = existingFlow;
-                }
+                existingData = existing.data() || {};
+            }
+        }
+
+        if (preserveNetFlow && existingData) {
+            const existingFlow = Number(existingData.netFlowCNY);
+            if (Number.isFinite(existingFlow)) {
+                netFlowCNY = existingFlow;
             }
         }
 
@@ -118,17 +124,30 @@ export const snapshotService = {
             updatedAt: serverTimestamp()
         };
 
-        if (payload.byMarket && typeof payload.byMarket === 'object') {
+        if (hasByMarket) {
+            // 在内存中继承必要顶层字段后整文档覆写，彻底清除 byMarket 中遗留的旧键
             record.byMarket = payload.byMarket;
-        }
-        if (payload.rates && typeof payload.rates === 'object') {
-            record.rates = payload.rates;
-        }
-        if (payload.assetCount !== undefined) {
-            record.assetCount = Number(payload.assetCount) || 0;
+            if (payload.rates && typeof payload.rates === 'object') {
+                record.rates = payload.rates;
+            } else if (existingData?.rates && typeof existingData.rates === 'object') {
+                record.rates = existingData.rates;
+            }
+            if (payload.assetCount !== undefined) {
+                record.assetCount = Number(payload.assetCount) || 0;
+            } else if (existingData?.assetCount !== undefined) {
+                record.assetCount = Number(existingData.assetCount) || 0;
+            }
+            await setDoc(docRef, record);
+        } else {
+            if (payload.rates && typeof payload.rates === 'object') {
+                record.rates = payload.rates;
+            }
+            if (payload.assetCount !== undefined) {
+                record.assetCount = Number(payload.assetCount) || 0;
+            }
+            await setDoc(docRef, record, { merge: true });
         }
 
-        await setDoc(docRef, record, { merge: true });
         return dateKey;
     },
 

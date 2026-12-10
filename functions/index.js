@@ -1,17 +1,33 @@
+/**
+ * @file index.js
+ * @brief Firebase Cloud Functions v2 API 代理与每日定时资产快照入口
+ * @details 提供新浪/腾讯行情代理、IBKR Flex 报表代理、远程无状态 MCP 服务 (/api/mcp) 及每日定时快照任务
+ */
 const { onRequest } = require('firebase-functions/v2/https');
 const { onSchedule } = require('firebase-functions/v2/scheduler');
 const admin = require('firebase-admin');
-const iconv = require('iconv-lite');
+const marketData = require('./marketData');
+
+const {
+  buildSinaCode,
+  buildTencentCode,
+  fetchGbk,
+  fetchQuotePrice,
+  fetchExchangeRates
+} = marketData;
 
 if (!admin.apps.length) {
   admin.initializeApp();
 }
 
-// 通过云函数代理新浪接口，避免前端直连被 403 拦截
+/**
+ * @brief 云函数主 HTTP API 入口（含行情代理、IBKR Flex 代理与 /api/mcp 远程 MCP 服务）
+ */
 exports.api = onRequest(async (req, res) => {
   res.set('Access-Control-Allow-Origin', '*');
-  res.set('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-  res.set('Access-Control-Allow-Headers', 'Content-Type');
+  res.set('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
+  res.set('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-API-Key,Mcp-Session-Id,MCP-Protocol-Version');
+  res.set('Access-Control-Expose-Headers', 'Mcp-Session-Id');
 
   if (req.method === 'OPTIONS') {
     res.status(204).send('');
@@ -21,6 +37,16 @@ exports.api = onRequest(async (req, res) => {
   const path = (req.path || '').replace(/^\/api/, '');
 
   try {
+    // 远程无状态 MCP Server 端点（/api/mcp）
+    if (path === '/mcp' || path === '/mcp/') {
+      const { handleMcpHttpRequest } = require('./mcpServer');
+      await handleMcpHttpRequest(req, res, {
+        db: admin.firestore(),
+        marketData,
+        serverTimestamp: () => admin.firestore.FieldValue.serverTimestamp()
+      });
+      return;
+    }
     if (path === '/sina/quote') {
       const symbol = String(req.query.symbol || '').trim().toUpperCase();
       if (!symbol) {
@@ -107,63 +133,6 @@ exports.api = onRequest(async (req, res) => {
     res.status(500).json({ error: 'upstream error' });
   }
 });
-
-function detectMarket(symbol) {
-  if (!symbol) return '美股';
-  if (/^\d{6}$/.test(symbol) || /^\d{6}\.(SS|SZ|SH|SHH|SHZ)$/.test(symbol)) return 'A股';
-  if (/^\d{4,5}\.HK$/.test(symbol)) return '港股';
-  return '美股';
-}
-
-function buildSinaCode(symbol) {
-  const market = detectMarket(symbol);
-  if (market === 'A股') {
-    const code = symbol.split('.')[0];
-    if (symbol.endsWith('.SH') || symbol.endsWith('.SS') || symbol.endsWith('.SHH') || code.startsWith('6')) {
-      return `sh${code}`;
-    }
-    return `sz${code}`;
-  }
-  if (market === '港股') {
-    const code = symbol.split('.')[0];
-    return `rt_hk${code.padStart(5, '0')}`;
-  }
-  const code = symbol.split('.')[0].toLowerCase();
-  return `gb_${code}`;
-}
-
-function buildTencentCode(symbol) {
-  const market = detectMarket(symbol);
-  if (market === 'A股') {
-    const code = symbol.split('.')[0];
-    if (symbol.endsWith('.SH') || symbol.endsWith('.SS') || symbol.endsWith('.SHH') || code.startsWith('6')) {
-      return `sh${code}`;
-    }
-    return `sz${code}`;
-  }
-  if (market === '港股') {
-    const code = symbol.split('.')[0];
-    return `hk${code.padStart(5, '0')}`;
-  }
-  const code = symbol.split('.')[0].toUpperCase();
-  return `us${code}`;
-}
-
-async function fetchGbk(url) {
-  const response = await fetch(url, {
-    headers: {
-      Referer: 'http://finance.sina.com.cn',
-      'User-Agent': 'Mozilla/5.0'
-    }
-  });
-
-  if (!response.ok) {
-    throw new Error(`Sina API error: ${response.status}`);
-  }
-
-  const buffer = Buffer.from(await response.arrayBuffer());
-  return iconv.decode(buffer, 'gbk');
-}
 
 /**
  * @brief 从 IBKR Flex XML 响应中提取指定标签文本
@@ -254,79 +223,6 @@ async function fetchIbkrFlexStatement(token, queryId) {
 }
 
 /**
- * @brief 拉取单只股票最新价格（腾讯为主，新浪兜底）
- * @param {string} symbol 标准股票代码
- * @return {Promise<number|null>} 最新价格或 null
- */
-async function fetchQuotePrice(symbol) {
-  const normalized = String(symbol || '').trim().toUpperCase();
-  if (!normalized) return null;
-  const market = detectMarket(normalized);
-
-  // 1. 主源：腾讯行情
-  try {
-    const tencentCode = buildTencentCode(normalized);
-    const text = await fetchGbk(`http://qt.gtimg.cn/q=${tencentCode}`);
-    const match = text.match(/v_\w+="([^"]*)"/);
-    if (match && match[1]) {
-      const values = match[1].includes('~') ? match[1].split('~') : match[1].split(',');
-      const price = parseFloat(values[3]);
-      if (values.length >= 4 && Number.isFinite(price) && price > 0) {
-        return price;
-      }
-    }
-  } catch (err) {
-    console.warn(`Tencent quote failed for ${normalized}:`, err.message);
-  }
-
-  // 2. 备源：新浪行情
-  try {
-    const sinaCode = buildSinaCode(normalized);
-    const text = await fetchGbk(`http://hq.sinajs.cn/list=${sinaCode}`);
-    const match = text.match(/hq_str_\w+="([^"]*)"/);
-    if (match && match[1]) {
-      const data = match[1].split(',');
-      let price = NaN;
-      if (market === 'A股') price = parseFloat(data[3]);
-      else if (market === '港股') price = parseFloat(data[6]);
-      else price = parseFloat(data[1]);
-
-      if (Number.isFinite(price) && price > 0) {
-        return price;
-      }
-    }
-  } catch (err) {
-    console.warn(`Sina quote failed for ${normalized}:`, err.message);
-  }
-
-  return null;
-}
-
-/**
- * @brief 获取最新人民币汇率（OpenER API，失败时回退默认汇率）
- * @return {Promise<{ USD: number, HKD: number, CNY: number }>} 汇率映射
- */
-async function fetchExchangeRates() {
-  const fallback = { USD: 7.25, HKD: 0.93, CNY: 1.0 };
-  try {
-    const response = await fetch('https://open.er-api.com/v6/latest/CNY');
-    if (!response.ok) return fallback;
-    const data = await response.json();
-    const usdPerCny = data?.rates?.USD;
-    const hkdPerCny = data?.rates?.HKD;
-    if (!usdPerCny || !hkdPerCny) return fallback;
-    return {
-      USD: 1 / usdPerCny,
-      HKD: 1 / hkdPerCny,
-      CNY: 1.0
-    };
-  } catch (err) {
-    console.warn('OpenER rate fetch failed, using fallback:', err.message);
-    return fallback;
-  }
-}
-
-/**
  * @brief 每日定时自动刷新行情并记录资产快照（北京时间每天 06:30）
  * @details 保留当日已填写的 netFlowCNY，不会覆盖手工净转入记录
  */
@@ -384,6 +280,7 @@ exports.dailyAssetSnapshot = onSchedule({
   const existingFlow = existingSnap.exists ? Number(existingSnap.data()?.netFlowCNY) : 0;
   const netFlowCNY = Number.isFinite(existingFlow) ? existingFlow : 0;
 
+  // 全量字段整文档覆写，防止 byMarket 残留历史旧市场键
   await snapRef.set({
     date: dateKey,
     totalCNY: Math.round(totalCNY * 100) / 100,
@@ -393,7 +290,7 @@ exports.dailyAssetSnapshot = onSchedule({
     assetCount: assetsSnap.size,
     source: 'scheduled',
     updatedAt: admin.firestore.FieldValue.serverTimestamp()
-  }, { merge: true });
+  });
 
   console.log(`[dailyAssetSnapshot] Recorded ${dateKey}: totalCNY=${totalCNY.toFixed(2)}`);
 });

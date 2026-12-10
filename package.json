@@ -7,7 +7,8 @@
     "start": "vite --open",
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "reconstruct:dongwu": "node scripts/reconstruct-dongwu-nav.mjs"
   },
   "devDependencies": {
     "iconv-lite": "^0.7.2",

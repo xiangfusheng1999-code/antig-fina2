@@ -16,6 +16,7 @@ import {
     toFirestoreFields,
     fromFirestoreDoc
 } from './sync-ibkr-to-firestore.mjs';
+import { main as reconstructDongwuNavMain } from './reconstruct-dongwu-nav.mjs';
 
 const DEFAULT_PROJECT_ID = 'antig-fina2git-22242749-2e386';
 const DEFAULT_EXPORT_CANDIDATES = [
@@ -114,9 +115,13 @@ async function resolveExportDir(explicitDir) {
  * @return {Promise<Object>} 导入与对账摘要
  */
 export async function main(options = {}) {
-    const targetDir = await resolveExportDir(options.dir || process.argv[2]);
+    const rawArgs = process.argv.slice(2);
+    const hasWithNavFlag = rawArgs.includes('--with-nav') || process.env.WITH_NAV === 'true';
+    const explicitDir = options.dir || rawArgs.find(arg => !arg.startsWith('--'));
+    const targetDir = await resolveExportDir(explicitDir);
     const projectId = String(process.env.FIREBASE_PROJECT_ID || DEFAULT_PROJECT_ID).trim();
     const dryRun = options.dryRun ?? (process.env.DRY_RUN === 'true');
+    const withNav = options.withNav ?? hasWithNavFlag;
     const baseUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents`;
 
     const fileNames = (await fs.readdir(targetDir))
@@ -218,6 +223,12 @@ export async function main(options = {}) {
     ]);
 
     console.log(`[Dongwu Import] Firestore 持久化完成：broker_statements=${savedStatements.length}，broker_ledger=${savedLedger.length}`);
+
+    let navReport = null;
+    if (withNav) {
+        navReport = await reconstructDongwuNavMain({ dir: targetDir, dryRun });
+    }
+
     return {
         statements,
         entries,
@@ -226,7 +237,8 @@ export async function main(options = {}) {
         writtenStatements: statements.length,
         writtenLedger: entries.length,
         cloudStatementsCount: savedStatements.length,
-        cloudLedgerCount: savedLedger.length
+        cloudLedgerCount: savedLedger.length,
+        navReport
     };
 }
 
