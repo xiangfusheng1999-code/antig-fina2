@@ -4,8 +4,38 @@
  * @details 支持对 Firestore broker_statements/broker_ledger 或解析后的报表对象执行净投入、真实收益、连乘 TWR 与明细分类汇总
  */
 import { daysBetweenDates } from './snapshotCalculator.js';
+import {
+    formatAccountName,
+    extractAccountSuffix,
+    parseAccountLabel,
+    normalizeAccountName,
+    isCashEquivalentMarket,
+    isBondCashEtfSymbol
+} from './accountSyncService.js';
 
 const CONTINUITY_TOLERANCE = 0.05;
+
+/**
+ * @brief 结合对账单账户名与券商账户 ID（如 U17193883、029000688771）生成统一带尾号标准账户名
+ * @param {string|null|undefined} account 原始账户名称或券商代码
+ * @param {string|null|undefined} accountId 券商内部账户 ID / 客户号
+ * @return {string} 标准化后的账户名称（如 IBKR(3883)、东吴证券(8771)）
+ */
+function resolveCanonicalLedgerAccount(account, accountId) {
+    let baseName = String(account || '').trim();
+    if (baseName.toUpperCase() === 'DONGWU') {
+        baseName = '东吴证券';
+    }
+    const parsed = parseAccountLabel(baseName || 'IBKR');
+    if (parsed.suffix) {
+        return formatAccountName(parsed.broker, parsed.suffix);
+    }
+    const cleanId = String(accountId || '').trim();
+    const idSuffix = cleanId && cleanId.toUpperCase() !== 'UNKNOWN'
+        ? extractAccountSuffix(cleanId)
+        : '';
+    return formatAccountName(parsed.broker, idSuffix);
+}
 
 /**
  * @brief 将数值四舍五入至指定小数位
@@ -31,12 +61,14 @@ function normalizeStatementRecord(raw) {
 
     const summary = raw.summary || raw;
     const navChange = summary.navChange || {};
+    const accountId = raw.accountId || 'UNKNOWN';
+    const canonicalAccount = resolveCanonicalLedgerAccount(raw.account || raw.broker, accountId);
 
     return {
-        id: raw.id || `${raw.accountId || 'IBKR'}_${startDate}_${endDate}`,
+        id: raw.id || `${accountId || 'IBKR'}_${startDate}_${endDate}`,
         broker: raw.broker || 'IBKR',
-        account: raw.account || 'IBKR',
-        accountId: raw.accountId || 'UNKNOWN',
+        account: canonicalAccount,
+        accountId,
         baseCurrency: raw.baseCurrency || 'USD',
         startDate,
         endDate,
@@ -232,8 +264,19 @@ export function summarizeBrokerLedger(statements = [], entries = []) {
             }))
             .sort((a, b) => b.totalPnl - a.totalPnl);
 
+        const stmtAccountIds = new Set(
+            stmts
+                .map(s => String(s.accountId || '').trim())
+                .filter(id => id && id.toUpperCase() !== 'UNKNOWN')
+        );
         const scopedEntries = entries
-            .filter(e => (e.account || 'IBKR') === account)
+            .filter(e => {
+                const entryAccId = String(e?.accountId || '').trim();
+                if (entryAccId && stmtAccountIds.has(entryAccId)) {
+                    return true;
+                }
+                return resolveCanonicalLedgerAccount(e?.account || e?.broker, entryAccId) === account;
+            })
             .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
 
         const externalFlows = scopedEntries.filter(e => e.category === 'deposit_withdrawal');
@@ -327,12 +370,27 @@ export function buildHoldingsAccountAudit(assets = [], rates = {}, verifiedAccou
         HKD: Number(rates?.HKD) || 0.93,
         ...rates
     };
-    const verifiedSet = new Set(verifiedAccounts);
+    const verifiedExactSet = new Set(verifiedAccounts.map(a => normalizeAccountName(a)));
+    const verifiedBrokerCounts = new Map();
+    const verifiedUnsuffixedBrokers = new Set();
+    for (const acc of verifiedExactSet) {
+        const parsed = parseAccountLabel(acc);
+        verifiedBrokerCounts.set(parsed.broker, (verifiedBrokerCounts.get(parsed.broker) || 0) + 1);
+        if (!parsed.suffix) {
+            verifiedUnsuffixedBrokers.add(parsed.broker);
+        }
+    }
+
     const byAccount = new Map();
 
     for (const asset of assets) {
-        const account = String(asset?.account || '默认账户').trim() || '默认账户';
-        if (verifiedSet.has(account)) continue;
+        const account = normalizeAccountName(asset?.account);
+        const parsed = parseAccountLabel(account);
+        if (verifiedExactSet.has(account)) continue;
+        // 兼容无尾号旧持仓（如“东吴证券”）与唯一对应带尾号对账单（如“东吴证券(8771)”）自动去重
+        if (!parsed.suffix && verifiedBrokerCounts.get(parsed.broker) === 1) continue;
+        if (parsed.suffix && verifiedUnsuffixedBrokers.has(parsed.broker)) continue;
+
         if (!byAccount.has(account)) {
             byAccount.set(account, []);
         }
@@ -341,7 +399,7 @@ export function buildHoldingsAccountAudit(assets = [], rates = {}, verifiedAccou
 
     const result = [];
     for (const [account, list] of byAccount.entries()) {
-        if (account === '默认账户' && list.length <= 1 && list.every(a => a.market === '现金')) {
+        if (account === '默认账户' && list.length <= 1 && list.every(a => isCashEquivalentMarket(a.market))) {
             continue;
         }
 
@@ -362,7 +420,11 @@ export function buildHoldingsAccountAudit(assets = [], rates = {}, verifiedAccou
                 : qty * price * rate;
 
             totalValueCNY += valCNY;
-            const isCash = asset.market === '现金' || asset.type === '现金' || asset.type === '现金等价物';
+            const isCash = isCashEquivalentMarket(asset.market)
+                || asset.type === '现金'
+                || asset.type === '现金等价物'
+                || asset.type === '短债ETF'
+                || isBondCashEtfSymbol(asset.symbol);
             if (isCash) {
                 cashValueCNY += valCNY;
                 continue;
