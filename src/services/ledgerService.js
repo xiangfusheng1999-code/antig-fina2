@@ -17,6 +17,7 @@ import {
     calculateXirr,
     computePortfolioCombinedAudit
 } from './ledgerCalculator.js';
+import { formatAccountName, extractAccountSuffix } from './accountSyncService.js';
 
 const STATEMENTS_COLLECTION = 'broker_statements';
 const LEDGER_COLLECTION = 'broker_ledger';
@@ -122,12 +123,15 @@ export const ledgerService = {
             const startDate = stmt.startDate || stmt.period?.startDate || 'start';
             const endDate = stmt.endDate || stmt.period?.endDate || 'end';
             const accountId = stmt.accountId || 'UNKNOWN';
+            const rawBrokerName = stmt.broker === 'DONGWU' ? '东吴证券' : (stmt.broker || 'IBKR');
+            const idSuffix = accountId !== 'UNKNOWN' ? extractAccountSuffix(accountId) : '';
+            const canonicalAccount = formatAccountName(stmt.account || rawBrokerName, idSuffix);
             const summary = stmt.summary || stmt;
             return {
                 id: `${accountId}_${startDate}_${endDate}`,
                 data: {
                     broker: stmt.broker || 'IBKR',
-                    account: stmt.account || 'IBKR',
+                    account: canonicalAccount,
                     accountId,
                     baseCurrency: stmt.baseCurrency || 'USD',
                     startDate,
