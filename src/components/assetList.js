@@ -7,7 +7,7 @@ import { formatCurrency, convertToCNY } from '../services/exchangeRate.js';
 import { icons, getMarketBadgeClass } from './navbar.js';
 import { showEditAssetModal } from './assetForm.js';
 import { requireUnlock } from './unlockDialog.js';
-import { normalizeAccountName } from '../services/accountSyncService.js';
+import { normalizeAccountName, normalizeMarketCategory } from '../services/accountSyncService.js';
 import { buildAssetListGroups, formatAccountCashName, isCashAsset } from '../services/assetGrouping.js';
 import { decodeUnicodeEscapes } from '../services/stockApi.js';
 
@@ -20,6 +20,7 @@ import { decodeUnicodeEscapes } from '../services/stockApi.js';
  */
 function renderAssetRowHtml(asset, groupBy, isChildRow = false) {
   const accountName = normalizeAccountName(asset.account);
+  const displayMarket = normalizeMarketCategory(asset.market);
   const displayName = groupBy === 'account' && isCashAsset(asset)
     ? formatAccountCashName(asset)
     : decodeUnicodeEscapes(asset.name);
@@ -30,7 +31,7 @@ function renderAssetRowHtml(asset, groupBy, isChildRow = false) {
         <div class="font-medium">${isChildRow ? `↳ ${accountName} · ` : ''}${isChildRow ? decodeUnicodeEscapes(asset.name) : displayName}</div>
         <div class="flex items-center gap-2 mt-1">
           ${groupBy === 'account'
-            ? `<span class="badge ${getMarketBadgeClass(asset.market)}">${asset.market}</span>`
+            ? `<span class="badge ${getMarketBadgeClass(displayMarket)}">${displayMarket}</span>`
             : `<span class="text-xs text-secondary">${accountName}</span>`
           }
         </div>

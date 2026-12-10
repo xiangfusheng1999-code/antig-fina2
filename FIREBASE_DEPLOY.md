@@ -91,8 +91,12 @@ firebase deploy --only firestore:rules
 |------|------|
 | `/api/sina/quote?symbol=XXX` | 获取股票实时价格 |
 | `/api/sina/suggest?query=XXX` | 股票名称联想搜索 |
+| `/api/tencent/quote?symbol=XXX` | 获取腾讯财经股票实时价格 |
+| `/api/tencent/suggest?query=XXX` | 腾讯 Smartbox 股票搜索 |
+| `/api/ibkr/flex` | IBKR Flex Web Service 报表代理 |
+| `/api/mcp` | 远程无状态 MCP Server（需配置 `MCP_API_KEY`，详见 [MCP_GUIDE.md](MCP_GUIDE.md)） |
 
-这些函数代理新浪财经 API，解决前端直连的 CORS 和 403 问题。
+这些函数代理上游行情/券商接口并暴露远程 MCP 服务，解决前端直连的 CORS、403 问题以及外部 AI 客户端安全接入需求。
 
 ---
 

@@ -23,6 +23,7 @@ import {
 import { showSnapshotManagerModal } from '../components/snapshotModal.js';
 import { requireUnlock } from '../components/unlockDialog.js';
 import { buildDashboardViewData, isCashAsset } from '../services/assetGrouping.js';
+import { normalizeMarketCategory } from '../services/accountSyncService.js';
 import {
     DEFAULT_DASHBOARD_SECTION_ORDER,
     DASHBOARD_SECTION_META,
@@ -244,6 +245,8 @@ export async function renderDashboard(container) {
 
         tbodyEl.innerHTML = viewData.detailRows.map(row => {
             const pct = totalCNY > 0 ? (row.valueCNY / totalCNY) * 100 : 0;
+            const barWidth = Math.max(0, Math.min(100, pct));
+            const displayMarket = normalizeMarketCategory(row.market);
             const subHint = row.isMergedCash && row.accounts?.length > 1
                 ? `<div class="text-xs text-secondary mt-1">含 ${row.accounts.join('、')}</div>`
                 : (isAccountMode
@@ -256,12 +259,12 @@ export async function renderDashboard(container) {
                   <div class="font-medium">${row.displayName}</div>
                   ${subHint}
                 </td>
-                <td><span class="badge badge-${getMarketBadgeColor(row.market)}">${row.market}</span></td>
+                <td><span class="badge badge-${getMarketBadgeColor(displayMarket)}">${displayMarket}</span></td>
                 <td class="text-right font-mono">${formatCurrency(row.valueCNY, 'CNY')}</td>
                 <td class="text-right">
                   <div class="ratio-cell">
                     <div class="ratio-bar">
-                      <div class="ratio-bar-fill" style="width: ${Math.min(100, pct)}%"></div>
+                      <div class="ratio-bar-fill" style="width: ${barWidth}%"></div>
                     </div>
                     <span class="font-mono" style="min-width: 46px;">${pct.toFixed(1)}%</span>
                   </div>

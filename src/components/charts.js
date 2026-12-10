@@ -477,3 +477,306 @@ function formatSignedFullCNY(amount) {
     const prefix = num > 0 ? '+' : '';
     return `${prefix}${formatFullCNY(num)}`;
 }
+
+/**
+ * @brief 创建账户净值（TWR 基金份额法）与沪深300/标普500累计收益率对比折线图
+ * @param {HTMLCanvasElement} canvas 目标画布元素
+ * @param {Array<Object>} points sliceNavSeriesForRange 返回的归一化序列
+ * @return {Chart} Chart.js 实例
+ */
+export function createNavBenchmarkChart(canvas, points = []) {
+    const ctx = canvas.getContext('2d');
+    const existingChart = Chart.getChart(canvas);
+    if (existingChart) existingChart.destroy();
+
+    const tokens = getChartThemeTokens();
+    const baseOptions = createBaseOptions(tokens);
+    const labels = points.map(pt => pt.date);
+    const accountSeries = points.map(pt => Number(pt.accountPct) || 0);
+    const csiSeries = points.map(pt => Number(pt.csi300Pct) || 0);
+    const spxSeries = points.map(pt => Number(pt.spxPct) || 0);
+
+    const gradient = ctx.createLinearGradient(0, 0, 0, canvas.height || 300);
+    gradient.addColorStop(0, tokens.fillTop);
+    gradient.addColorStop(1, tokens.fillBottom);
+
+    return new Chart(ctx, {
+        type: 'line',
+        data: {
+            labels,
+            datasets: [
+                {
+                    label: '账户净值 (TWR)',
+                    data: accountSeries,
+                    borderColor: tokens.lineColor,
+                    backgroundColor: gradient,
+                    borderWidth: 2.5,
+                    fill: true,
+                    tension: 0.2,
+                    pointRadius: points.length <= 40 ? 3 : 0,
+                    pointHoverRadius: 5,
+                    pointHitRadius: 12
+                },
+                {
+                    label: '沪深300',
+                    data: csiSeries,
+                    borderColor: '#f59e0b',
+                    backgroundColor: 'transparent',
+                    borderWidth: 1.8,
+                    borderDash: [5, 4],
+                    fill: false,
+                    tension: 0.2,
+                    pointRadius: 0,
+                    pointHoverRadius: 4,
+                    pointHitRadius: 10
+                },
+                {
+                    label: '标普500',
+                    data: spxSeries,
+                    borderColor: '#10b981',
+                    backgroundColor: 'transparent',
+                    borderWidth: 1.8,
+                    borderDash: [5, 4],
+                    fill: false,
+                    tension: 0.2,
+                    pointRadius: 0,
+                    pointHoverRadius: 4,
+                    pointHitRadius: 10
+                }
+            ]
+        },
+        options: {
+            ...baseOptions,
+            interaction: {
+                mode: 'index',
+                intersect: false
+            },
+            scales: {
+                x: {
+                    grid: { display: false },
+                    ticks: {
+                        color: tokens.tickColor,
+                        maxTicksLimit: 9,
+                        font: { family: "'JetBrains Mono', monospace", size: 11 }
+                    }
+                },
+                y: {
+                    grid: { color: tokens.gridColor },
+                    ticks: {
+                        color: tokens.tickColor,
+                        font: { family: "'JetBrains Mono', monospace", size: 11 },
+                        callback: value => `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(0)}%`
+                    }
+                }
+            },
+            plugins: {
+                ...baseOptions.plugins,
+                legend: {
+                    display: true,
+                    position: 'top',
+                    labels: {
+                        color: tokens.textColor,
+                        usePointStyle: true,
+                        boxWidth: 10,
+                        font: { size: 12 }
+                    }
+                },
+                tooltip: {
+                    ...baseOptions.plugins.tooltip,
+                    callbacks: {
+                        label: function (context) {
+                            const val = Number(context.raw) || 0;
+                            const sign = val > 0 ? '+' : '';
+                            return ` ${context.dataset.label}: ${sign}${val.toFixed(2)}%`;
+                        },
+                        afterBody: function (items) {
+                            const idx = items?.[0]?.dataIndex;
+                            const pt = idx !== undefined ? points[idx] : null;
+                            if (!pt) return [];
+                            const lines = [
+                                ` 单位净值: ${Number(pt.unitNav).toFixed(4)}`,
+                                ` 账户总资产: ${formatFullCNY(pt.totalNav)}`,
+                                ` 当前回撤: ${Number(pt.drawdownPct).toFixed(2)}%`
+                            ];
+                            if (Number(pt.netFlow)) {
+                                lines.push(` 当日银证净转入: ${formatSignedFullCNY(pt.netFlow)}`);
+                            }
+                            return lines;
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+/**
+ * @brief 创建历史动态回撤水下曲线图（Drawdown %）
+ * @param {HTMLCanvasElement} canvas 目标画布元素
+ * @param {Array<Object>} points sliceNavSeriesForRange 返回的序列
+ * @return {Chart} Chart.js 实例
+ */
+export function createDrawdownChart(canvas, points = []) {
+    const ctx = canvas.getContext('2d');
+    const existingChart = Chart.getChart(canvas);
+    if (existingChart) existingChart.destroy();
+
+    const tokens = getChartThemeTokens();
+    const baseOptions = createBaseOptions(tokens);
+    const labels = points.map(pt => pt.date);
+    const ddSeries = points.map(pt => Number(pt.drawdownPct) || 0);
+
+    const gradient = ctx.createLinearGradient(0, 0, 0, canvas.height || 300);
+    gradient.addColorStop(0, 'rgba(16, 185, 129, 0.04)');
+    gradient.addColorStop(1, 'rgba(16, 185, 129, 0.28)');
+
+    return new Chart(ctx, {
+        type: 'line',
+        data: {
+            labels,
+            datasets: [{
+                label: '历史回撤 (%)',
+                data: ddSeries,
+                borderColor: tokens.lossColor,
+                backgroundColor: gradient,
+                borderWidth: 2,
+                fill: 'origin',
+                tension: 0.15,
+                pointRadius: 0,
+                pointHoverRadius: 5,
+                pointHitRadius: 12
+            }]
+        },
+        options: {
+            ...baseOptions,
+            interaction: {
+                mode: 'index',
+                intersect: false
+            },
+            scales: {
+                x: {
+                    grid: { display: false },
+                    ticks: {
+                        color: tokens.tickColor,
+                        maxTicksLimit: 9,
+                        font: { family: "'JetBrains Mono', monospace", size: 11 }
+                    }
+                },
+                y: {
+                    max: 0,
+                    grid: { color: tokens.gridColor },
+                    ticks: {
+                        color: tokens.tickColor,
+                        font: { family: "'JetBrains Mono', monospace", size: 11 },
+                        callback: value => `${Number(value).toFixed(0)}%`
+                    }
+                }
+            },
+            plugins: {
+                ...baseOptions.plugins,
+                tooltip: {
+                    ...baseOptions.plugins.tooltip,
+                    callbacks: {
+                        label: function (context) {
+                            const val = Number(context.raw) || 0;
+                            return ` 较历史最高回撤: ${val.toFixed(2)}%`;
+                        },
+                        afterLabel: function (context) {
+                            const pt = points[context.dataIndex];
+                            if (!pt) return [];
+                            return [
+                                ` 单位净值: ${Number(pt.unitNav).toFixed(4)}`,
+                                ` 账户总资产: ${formatFullCNY(pt.totalNav)}`
+                            ];
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+/**
+ * @brief 创建历史账户总资产规模（CNY）走势图
+ * @param {HTMLCanvasElement} canvas 目标画布元素
+ * @param {Array<Object>} points sliceNavSeriesForRange 返回的序列
+ * @return {Chart} Chart.js 实例
+ */
+export function createNavScaleChart(canvas, points = []) {
+    const ctx = canvas.getContext('2d');
+    const existingChart = Chart.getChart(canvas);
+    if (existingChart) existingChart.destroy();
+
+    const tokens = getChartThemeTokens();
+    const baseOptions = createBaseOptions(tokens);
+    const labels = points.map(pt => pt.date);
+    const scaleSeries = points.map(pt => Number(pt.totalNav) || 0);
+
+    const gradient = ctx.createLinearGradient(0, 0, 0, canvas.height || 300);
+    gradient.addColorStop(0, tokens.fillTop);
+    gradient.addColorStop(1, tokens.fillBottom);
+
+    return new Chart(ctx, {
+        type: 'line',
+        data: {
+            labels,
+            datasets: [{
+                label: '账户总资产 (CNY)',
+                data: scaleSeries,
+                borderColor: tokens.lineColor,
+                backgroundColor: gradient,
+                borderWidth: 2.2,
+                fill: true,
+                tension: 0.15,
+                pointRadius: 0,
+                pointHoverRadius: 5,
+                pointHitRadius: 12
+            }]
+        },
+        options: {
+            ...baseOptions,
+            interaction: {
+                mode: 'index',
+                intersect: false
+            },
+            scales: {
+                x: {
+                    grid: { display: false },
+                    ticks: {
+                        color: tokens.tickColor,
+                        maxTicksLimit: 9,
+                        font: { family: "'JetBrains Mono', monospace", size: 11 }
+                    }
+                },
+                y: {
+                    grid: { color: tokens.gridColor },
+                    ticks: {
+                        color: tokens.tickColor,
+                        font: { family: "'JetBrains Mono', monospace", size: 11 },
+                        callback: value => formatCurrencyShort(value)
+                    }
+                }
+            },
+            plugins: {
+                ...baseOptions.plugins,
+                tooltip: {
+                    ...baseOptions.plugins.tooltip,
+                    callbacks: {
+                        label: function (context) {
+                            return ` 账户总资产: ${formatFullCNY(context.raw)}`;
+                        },
+                        afterLabel: function (context) {
+                            const pt = points[context.dataIndex];
+                            if (!pt) return [];
+                            const lines = [` 净值法累计收益: ${Number(pt.accountPct) > 0 ? '+' : ''}${Number(pt.accountPct).toFixed(2)}%`];
+                            if (Number(pt.netFlow)) {
+                                lines.push(` 当日银证净转入: ${formatSignedFullCNY(pt.netFlow)}`);
+                            }
+                            return lines;
+                        }
+                    }
+                }
+            }
+        }
+    });
+}

@@ -21,6 +21,7 @@ import { formatAccountName, extractAccountSuffix } from './accountSyncService.js
 
 const STATEMENTS_COLLECTION = 'broker_statements';
 const LEDGER_COLLECTION = 'broker_ledger';
+const NAV_CURVES_COLLECTION = 'broker_nav_curves';
 const BATCH_LIMIT = 400;
 
 /**
@@ -37,6 +38,14 @@ function getStatementsCollection() {
  */
 function getLedgerCollection() {
     return collection(db, LEDGER_COLLECTION);
+}
+
+/**
+ * @brief 获取重建历史净值曲线集合引用
+ * @return {import('firebase/firestore').CollectionReference} 集合引用
+ */
+function getNavCurvesCollection() {
+    return collection(db, NAV_CURVES_COLLECTION);
 }
 
 /**
@@ -113,6 +122,41 @@ export const ledgerService = {
     },
 
     /**
+     * @brief 读取云端保存的历史重建净值曲线与基准对比序列
+     * @return {Promise<Array<Object>>} 标准化净值曲线对象数组
+     */
+    async getNavCurves() {
+        const snapshot = await getDocs(getNavCurvesCollection());
+        return snapshot.docs.map(docSnap => {
+            const raw = docSnap.data() || {};
+            let series = [];
+            if (typeof raw.seriesJson === 'string' && raw.seriesJson) {
+                try {
+                    const parsed = JSON.parse(raw.seriesJson);
+                    if (Array.isArray(parsed)) {
+                        series = parsed;
+                    }
+                } catch {
+                    series = [];
+                }
+            } else if (Array.isArray(raw.series)) {
+                series = raw.series;
+            }
+            return {
+                id: docSnap.id,
+                broker: raw.broker || '',
+                account: raw.account || '',
+                accountId: raw.accountId || docSnap.id,
+                startDate: raw.startDate || '',
+                endDate: raw.endDate || '',
+                pointCount: Number(raw.pointCount) || series.length,
+                summary: raw.summary || null,
+                series
+            };
+        });
+    },
+
+    /**
      * @brief 幂等保存官方报表区间摘要与去重后的流水明细至云端 Firestore
      * @param {Array<Object>} statements 解析后的报表数组
      * @param {Array<Object>} entries 去重后的流水条目数组
@@ -147,6 +191,7 @@ export const ledgerService = {
                     stockPerformance: summary.stockPerformance || [],
                     tradeRecords: stmt.tradeRecords || summary.tradeRecords || [],
                     fxMtmTotal: summary.fxMtmTotal || 0,
+                    reconstructedTwr: stmt.reconstructedTwr || summary.reconstructedTwr || undefined,
                     openPositionCount: stmt.openPositions?.length ?? stmt.openPositionCount ?? 0,
                     entryCount: stmt.entries?.length ?? stmt.entryCount ?? 0
                 }

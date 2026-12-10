@@ -9,6 +9,7 @@ import {
     extractAccountSuffix,
     parseAccountLabel,
     normalizeAccountName,
+    normalizeMarketCategory,
     isCashEquivalentMarket,
     isBondCashEtfSymbol
 } from './accountSyncService.js';
@@ -83,6 +84,7 @@ function normalizeStatementRecord(raw) {
             ? raw.tradeRecords
             : (Array.isArray(summary.tradeRecords) ? summary.tradeRecords : []),
         fxMtmTotal: Number(summary.fxMtmTotal) || 0,
+        reconstructedTwr: raw.reconstructedTwr || summary.reconstructedTwr || null,
         navChange: {
             markToMarket: Number(navChange.markToMarket) || 0,
             depositsWithdrawals: Number(navChange.depositsWithdrawals) || 0,
@@ -210,11 +212,23 @@ export function summarizeBrokerLedger(statements = [], entries = []) {
         });
 
         const totalProfit = latest.endingNav - first.beginningNav - totalNetDeposits;
-        const chainedTwrPct = hasAllTwr ? roundTo((growth - 1) * 100, 2) : null;
         const spanDays = Math.max(1, daysBetweenDates(first.startDate, latest.endDate) + 1);
-        const annualizedTwrPct = hasAllTwr && spanDays >= 7 && growth > 0
+        let twrSource = null;
+        let chainedTwrPct = hasAllTwr ? roundTo((growth - 1) * 100, 2) : null;
+        let annualizedTwrPct = hasAllTwr && spanDays >= 7 && growth > 0
             ? roundTo((Math.pow(growth, 365 / spanDays) - 1) * 100, 2)
             : null;
+        const reconstructedTwr = latest.reconstructedTwr || null;
+
+        if (hasAllTwr && annualizedTwrPct !== null) {
+            twrSource = 'official';
+        } else if (reconstructedTwr && Number.isFinite(Number(reconstructedTwr.annualizedTwrPct))) {
+            twrSource = 'reconstructed';
+            chainedTwrPct = Number.isFinite(Number(reconstructedTwr.cumulativeTwrPct))
+                ? roundTo(reconstructedTwr.cumulativeTwrPct, 2)
+                : chainedTwrPct;
+            annualizedTwrPct = roundTo(reconstructedTwr.annualizedTwrPct, 2);
+        }
 
         // 跨账期聚合个股盈亏排行（已实现/总盈亏/股息/佣金累加，未实现浮盈仅取最新账期）
         const stockMap = new Map();
@@ -329,6 +343,8 @@ export function summarizeBrokerLedger(statements = [], entries = []) {
             totalProfit: roundTo(totalProfit, 2),
             chainedTwrPct,
             annualizedTwrPct,
+            twrSource,
+            reconstructedTwr,
             xirrPct,
             simpleReturnPct,
             continuityOk: continuityIssues.length === 0,
@@ -431,11 +447,12 @@ export function buildHoldingsAccountAudit(assets = [], rates = {}, verifiedAccou
             }
             stockValueCNY += valCNY;
 
+            // 有成本价与现价时实时按汇率计算人民币浮盈亏，避免沿用静态旧值或外币未折算偏差
             let pnlCNY = null;
-            if (asset.unrealizedPnl !== undefined && asset.unrealizedPnl !== null && Number.isFinite(Number(asset.unrealizedPnl))) {
-                pnlCNY = Number(asset.unrealizedPnl);
-            } else if (Number(asset.costPrice) > 0 && price > 0) {
+            if (Number(asset.costPrice) > 0 && price > 0) {
                 pnlCNY = (price - Number(asset.costPrice)) * qty * rate;
+            } else if (asset.unrealizedPnl !== undefined && asset.unrealizedPnl !== null && Number.isFinite(Number(asset.unrealizedPnl))) {
+                pnlCNY = Number(asset.unrealizedPnl) * rate;
             }
 
             if (pnlCNY !== null) {
@@ -446,7 +463,7 @@ export function buildHoldingsAccountAudit(assets = [], rates = {}, verifiedAccou
             stockPnlRanking.push({
                 symbol: asset.symbol || asset.name,
                 name: asset.name || asset.symbol,
-                market: asset.market,
+                market: normalizeMarketCategory(asset.market),
                 currency,
                 currentQty: roundTo(qty, 4),
                 price: roundTo(price, 4),
@@ -662,6 +679,7 @@ export function computePortfolioCombinedAudit(verifiedAccounts = [], holdingsAcc
             endingNavCNY: roundTo(endingNavCNY, 2),
             profitCNY: roundTo(profitCNY, 2),
             annualizedTwrPct: acc.annualizedTwrPct ?? null,
+            twrSource: acc.twrSource ?? null,
             xirrPct: acc.xirrPct ?? null
         });
     }
