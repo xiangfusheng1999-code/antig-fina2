@@ -5,6 +5,7 @@ import './styles/index.css';
 import { createNavbar } from './components/navbar.js';
 import { renderDashboard } from './pages/dashboard.js';
 import { renderAssets } from './pages/assets.js';
+import { renderReconciliation } from './pages/reconciliation.js';
 import { renderSettings } from './pages/settings.js';
 import { runStartupAutoRefresh } from './services/priceRefreshService.js';
 
@@ -83,6 +84,9 @@ async function navigateTo(page) {
         break;
       case 'assets':
         await renderAssets(mainContent);
+        break;
+      case 'reconciliation':
+        await renderReconciliation(mainContent);
         break;
       case 'settings':
         await renderSettings(mainContent);

@@ -57,7 +57,8 @@ export function calculateAssetsTotals(assets = [], rates = {}) {
         const valueCNY = quantity * price * rate;
 
         totalCNY += valueCNY;
-        const market = asset.market || '其他';
+        const rawMarket = asset.market || '其他';
+        const market = ['现金', '国债', '现金等价物', '现金及等价物'].includes(rawMarket) ? '现金及等价物' : rawMarket;
         byMarket[market] = (byMarket[market] || 0) + valueCNY;
     }
 
@@ -262,6 +263,10 @@ function buildProfitResult(rawItems, maxItems, sortedSnapshots = []) {
         }
     }
 
+    const suspectDates = enrichedItems
+        .filter(item => item.isSuspectJump)
+        .map(item => item.endDate || item.label);
+
     return {
         items: enrichedItems,
         summary: {
@@ -275,7 +280,8 @@ function buildProfitResult(rawItems, maxItems, sortedSnapshots = []) {
             spanDays: twrInfo.spanDays,
             twrReturnPct: twrInfo.twrReturnPct,
             annualizedReturnPct: twrInfo.annualizedReturnPct,
-            isShortSpan: twrInfo.isShortSpan
+            isShortSpan: twrInfo.isShortSpan,
+            suspectDates
         }
     };
 }
@@ -386,15 +392,20 @@ export function calculateProfitSeries(snapshots = [], period = 'day') {
         const base = prev.totalCNY + Math.max(0, netFlowCNY);
         const returnPct = base > 0 ? (profit / base) * 100 : 0;
 
+        const roundedProfit = Math.round(profit * 100) / 100;
+        const roundedPct = Math.round(returnPct * 100) / 100;
+        const isSuspectJump = Math.abs(netFlowCNY) < 1 && (Math.abs(roundedPct) > 8 || Math.abs(roundedProfit) > 50000);
+
         rawItems.push({
             label: curr.date,
             startDate: prev.date,
             endDate: curr.date,
-            profit: Math.round(profit * 100) / 100,
-            returnPct: Math.round(returnPct * 100) / 100,
+            profit: roundedProfit,
+            returnPct: roundedPct,
             netFlowCNY: Math.round(netFlowCNY * 100) / 100,
             startTotal: prev.totalCNY,
-            endTotal: curr.totalCNY
+            endTotal: curr.totalCNY,
+            isSuspectJump
         });
     }
 

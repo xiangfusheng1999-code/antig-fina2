@@ -22,7 +22,7 @@ export async function renderAssets(container) {
             <h1 class="page-title">资产管理</h1>
             <p class="page-subtitle">添加、编辑、导入持仓，并支持一键同步最新免费行情</p>
           </div>
-          <div class="flex gap-2" style="flex-wrap: wrap;">
+          <div class="flex gap-2 mobile-action-grid" style="flex-wrap: wrap;">
             <button class="btn btn-primary" id="smart-sync-btn" title="截图 AI 识别 / 文本快录 / IBKR 一键同步">
               ${icons.upload}
               智能同步
@@ -46,10 +46,10 @@ export async function renderAssets(container) {
         <!-- 分组视角切换 -->
         <div class="flex justify-between items-center mb-4" style="flex-wrap: wrap; gap: 12px;">
           <div class="segmented-control">
-            <button type="button" class="segmented-btn active" data-asset-groupby="market">按市场分类（现金合并）</button>
-            <button type="button" class="segmented-btn" data-asset-groupby="account">按证券账户分类（各账户现金分开）</button>
+            <button type="button" class="segmented-btn active" data-asset-groupby="market">按市场分类（现金及等价物合并）</button>
+            <button type="button" class="segmented-btn" data-asset-groupby="account">按证券账户分类（各账户分开）</button>
           </div>
-          <span class="text-xs text-secondary">按账户查看各券商独立现金；按市场查看时现金合并展示（可展开明细）</span>
+          <span class="text-xs text-secondary">按账户查看各券商独立资产；按市场查看时现金及短债合并展示（可展开明细）</span>
         </div>
         
         <!-- Refresh Status -->

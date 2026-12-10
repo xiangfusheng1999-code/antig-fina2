@@ -35,7 +35,7 @@ function renderAssetRowHtml(asset, groupBy, isChildRow = false) {
           }
         </div>
       </td>
-      <td>
+      <td class="hide-mobile">
         <span class="text-secondary">${asset.type || '-'}</span>
       </td>
       <td class="text-right font-mono">${formatNumber(asset.quantity)}</td>
@@ -75,7 +75,7 @@ function renderMergedCashRowsHtml(mergedCash, groupBy) {
         <div class="font-medium">${mergedCash.name}</div>
         <div class="text-xs text-secondary mt-1">合并 ${childCount} 个账户：${accountsText}</div>
       </td>
-      <td><span class="text-secondary">现金</span></td>
+      <td class="hide-mobile"><span class="text-secondary">现金及等价物</span></td>
       <td class="text-right font-mono">${formatNumber(mergedCash.quantity)}</td>
       <td class="text-right font-mono">${formatCurrency(1, 'CNY')}</td>
       <td class="text-right">
@@ -123,7 +123,7 @@ export async function createAssetList(container, onUpdate, assetsOverride = null
 
   const groups = buildAssetListGroups(assets, groupBy);
 
-  let html = `<div class="table-container">`;
+  let html = `<div class="asset-groups-list">`;
 
   for (const group of groups) {
     const badgeClass = groupBy === 'account' ? 'badge-primary' : getMarketBadgeClass(group.key);
@@ -142,25 +142,27 @@ export async function createAssetList(container, onUpdate, assetsOverride = null
             <div class="font-semibold font-mono">${formatCurrency(group.totalCNY, 'CNY')}</div>
           </div>
         </div>
-        <table class="table">
-          <thead>
-            <tr>
-              <th>名称 / 账户</th>
-              <th>类型</th>
-              <th class="text-right">数量</th>
-              <th class="text-right">单价</th>
-              <th class="text-right">市值</th>
-              <th class="text-right">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${group.items.map(item => (
-              item.isMergedCash
-                ? renderMergedCashRowsHtml(item, groupBy)
-                : renderAssetRowHtml(item, groupBy, false)
-            )).join('')}
-          </tbody>
-        </table>
+        <div class="table-container">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>名称 / 账户</th>
+                <th class="hide-mobile">类型</th>
+                <th class="text-right">数量</th>
+                <th class="text-right">单价</th>
+                <th class="text-right">市值</th>
+                <th class="text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${group.items.map(item => (
+                item.isMergedCash
+                  ? renderMergedCashRowsHtml(item, groupBy)
+                  : renderAssetRowHtml(item, groupBy, false)
+              )).join('')}
+            </tbody>
+          </table>
+        </div>
       </div>
     `;
   }

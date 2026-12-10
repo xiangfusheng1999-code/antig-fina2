@@ -30,3 +30,7 @@ firestore-debug.log
 
 # Env
 .env
+
+# Personal financial exports & screenshots
+exports/
+pics/

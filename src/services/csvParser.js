@@ -5,7 +5,12 @@
  */
 import Papa from 'papaparse';
 import { assetService } from '../db/database.js';
-import { normalizeAccountName, isBondCashEtfSymbol } from './accountSyncService.js';
+import {
+    CASH_EQUIVALENT_MARKET,
+    isCashEquivalentMarket,
+    normalizeAccountName,
+    isBondCashEtfSymbol
+} from './accountSyncService.js';
 
 // Expected CSV columns mapping
 const COLUMN_MAPPING = {
@@ -24,6 +29,9 @@ const COLUMN_MAPPING = {
     '账户': 'account',
     '所属账户': 'account',
     '平台': 'account',
+    '尾号': 'accountSuffix',
+    '账号尾号': 'accountSuffix',
+    '客户号': 'accountSuffix',
     // English column names
     'name': 'name',
     'symbol': 'symbol',
@@ -37,7 +45,10 @@ const COLUMN_MAPPING = {
     'cost': 'price',
     'currency': 'currency',
     'account': 'account',
-    'broker': 'account'
+    'broker': 'account',
+    'account_suffix': 'accountSuffix',
+    'accountsuffix': 'accountSuffix',
+    'suffix': 'accountSuffix'
 };
 
 // Market value mapping
@@ -51,14 +62,15 @@ const MARKET_MAPPING = {
     '港股': '港股',
     'hk': '港股',
     'hk-stock': '港股',
-    '现金': '现金',
-    'cash': '现金',
-    '现金等价物': '现金',
-    'cash equivalent': '现金',
-    'cash_equivalent': '现金',
-    '国债': '国债',
-    'bond': '国债',
-    'bonds': '国债'
+    '现金': CASH_EQUIVALENT_MARKET,
+    'cash': CASH_EQUIVALENT_MARKET,
+    '现金等价物': CASH_EQUIVALENT_MARKET,
+    '现金及等价物': CASH_EQUIVALENT_MARKET,
+    'cash equivalent': CASH_EQUIVALENT_MARKET,
+    'cash_equivalent': CASH_EQUIVALENT_MARKET,
+    '国债': CASH_EQUIVALENT_MARKET,
+    'bond': CASH_EQUIVALENT_MARKET,
+    'bonds': CASH_EQUIVALENT_MARKET
 };
 
 // Currency mapping
@@ -189,15 +201,20 @@ export function parseCSV(file) {
                     );
                     const isBondCashEtf = isBondCashEtfSymbol(parsedSymbol);
                     const rawType = mappedRow.type?.trim();
+                    const finalMarket = isBondCashEtf || isCashEquivalentMarket(normalizedMarket)
+                        ? CASH_EQUIVALENT_MARKET
+                        : normalizedMarket;
                     const asset = {
                         name: mappedRow.name?.trim() || '',
-                        market: isBondCashEtf ? '国债' : normalizedMarket,
-                        type: isBondCashEtf && (!rawType || rawType === '股票') ? '短债ETF' : (rawType || '股票'),
+                        market: finalMarket,
+                        type: isBondCashEtf && (!rawType || rawType === '股票')
+                            ? '现金等价物'
+                            : (rawType || (finalMarket === CASH_EQUIVALENT_MARKET ? '现金' : '股票')),
                         quantity: parseFloat(mappedRow.quantity) || 0,
                         price: parseFloat(mappedRow.price) || 0,
                         currency: normalizeCurrency(mappedRow.currency),
                         symbol: parsedSymbol,
-                        account: normalizeAccountName(mappedRow.account)
+                        account: normalizeAccountName(mappedRow.account, mappedRow.accountSuffix)
                     };
 
                     const validationErrors = validateAsset(asset);
@@ -252,11 +269,11 @@ export async function importFromCSV(file) {
 export function generateSampleCSV() {
     const headers = ['名称', '代码', '市场', '类型', '数量', '价格', '币种', '所属账户'];
     const samples = [
-        ['贵州茅台', '600519.SS', 'A股', '股票', '100', '1800.00', 'CNY', '东方财富'],
-        ['Apple Inc.', 'AAPL', '美股', '股票', '50', '175.50', 'USD', 'IBKR'],
-        ['腾讯控股', '0700.HK', '港股', '股票', '200', '350.00', 'HKD', '富途'],
-        ['招商银行活期', '', '现金', '存款', '1', '50000.00', 'CNY', '招商银行'],
-        ['10年期国债', '', '国债', '债券', '1', '100000.00', 'CNY', '默认账户']
+        ['贵州茅台', '600519.SS', 'A股', '股票', '100', '1800.00', 'CNY', '东方财富(1234)'],
+        ['Apple Inc.', 'AAPL', '美股', '股票', '50', '175.50', 'USD', 'IBKR(3883)'],
+        ['腾讯控股', '0700.HK', '港股', '股票', '200', '350.00', 'HKD', '富途(5678)'],
+        ['招商银行活期', '', CASH_EQUIVALENT_MARKET, '现金', '1', '50000.00', 'CNY', '招商银行(9012)'],
+        ['SGOV 短期美债ETF', 'SGOV', CASH_EQUIVALENT_MARKET, '现金等价物', '100', '100.50', 'USD', 'IBKR(3883)']
     ];
 
     return [

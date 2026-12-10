@@ -3,10 +3,15 @@
  * @brief 资产按市场/按证券账户分组及现金分合展示纯函数模块
  * @details 统一封装“按证券账户分类时各账户现金分开展示、按市场等其他模式时现金合并展示”的业务规则
  */
-import { normalizeAccountName } from './accountSyncService.js';
+import {
+    CASH_EQUIVALENT_MARKET,
+    isCashEquivalentMarket,
+    isBondCashEtfSymbol,
+    normalizeAccountName
+} from './accountSyncService.js';
 import { decodeUnicodeEscapes } from './stockApi.js';
 
-const MARKET_ORDER = ['A股', '美股', '港股', '现金', '国债'];
+const MARKET_ORDER = ['A股', '美股', '港股', CASH_EQUIVALENT_MARKET];
 
 /**
  * @brief 读取资产条目的折算人民币市值
@@ -27,29 +32,33 @@ function getAssetValueCNY(asset) {
  * @return {boolean} 是否为现金或现金等价物资产
  */
 export function isCashAsset(asset) {
-    return asset?.market === '现金'
-        || asset?.market === '现金等价物'
+    return isCashEquivalentMarket(asset?.market)
         || asset?.type === '现金'
-        || asset?.type === '现金等价物';
+        || asset?.type === '现金等价物'
+        || asset?.type === '短债ETF'
+        || isBondCashEtfSymbol(asset?.symbol);
 }
 
 /**
- * @brief 归一化分组用的市场大类（将历史现金等价物市场统一归入“现金”）
+ * @brief 归一化分组用的市场大类（将历史现金/国债/短债统一归入“现金及等价物”）
  * @param {Object} asset 资产对象
  * @return {string} 市场大类名称
  */
 function normalizeGroupMarket(asset) {
-    return isCashAsset(asset) ? '现金' : (asset?.market || '其他');
+    return isCashAsset(asset) ? CASH_EQUIVALENT_MARKET : (asset?.market || '其他');
 }
 
 /**
- * @brief 生成带所属账户标识的现金展示名称
- * @param {Object} asset 现金资产对象
- * @return {string} 包含账户归属的现金名称
+ * @brief 生成带所属账户标识的现金/等价物展示名称
+ * @param {Object} asset 现金或等价物资产对象
+ * @return {string} 规范展示名称（带代码标的保留代码前缀，纯现金附带账户归属）
  */
 export function formatAccountCashName(asset) {
-    const accountName = normalizeAccountName(asset?.account);
     const rawName = decodeUnicodeEscapes(asset?.name || '现金').trim() || '现金';
+    if (asset?.symbol) {
+        return rawName;
+    }
+    const accountName = normalizeAccountName(asset?.account);
     if (rawName.includes(accountName)) {
         return rawName;
     }
@@ -82,11 +91,11 @@ export function mergeCashAssets(cashAssets = []) {
     return {
         id: '__merged_cash__',
         isMergedCash: true,
-        name: '现金（合并）',
+        name: '现金及等价物（合并）',
         symbol: null,
-        market: '现金',
+        market: CASH_EQUIVALENT_MARKET,
         currency: 'CNY',
-        type: '现金',
+        type: '现金及等价物',
         quantity: roundedTotalCNY,
         price: 1,
         totalValue: roundedTotalCNY,
@@ -117,7 +126,9 @@ export function buildDashboardViewData(assetsWithValueCNY = [], mode = 'market')
     }
 
     const sortedPrimary = Object.fromEntries(
-        Object.entries(primaryDistribution).sort((a, b) => b[1] - a[1])
+        Object.entries(primaryDistribution)
+            .filter(([, val]) => val > 0)
+            .sort((a, b) => b[1] - a[1])
     );
 
     if (isAccountMode) {
@@ -154,7 +165,9 @@ export function buildDashboardViewData(assetsWithValueCNY = [], mode = 'market')
 
         const holdingDistribution = {};
         for (const row of rows.slice(0, 10)) {
-            holdingDistribution[row.chartLabel] = (holdingDistribution[row.chartLabel] || 0) + row.valueCNY;
+            if (row.valueCNY > 0) {
+                holdingDistribution[row.chartLabel] = (holdingDistribution[row.chartLabel] || 0) + row.valueCNY;
+            }
         }
 
         return {
@@ -214,7 +227,9 @@ export function buildDashboardViewData(assetsWithValueCNY = [], mode = 'market')
 
     const holdingDistribution = {};
     for (const row of rows.slice(0, 10)) {
-        holdingDistribution[row.chartLabel] = row.valueCNY;
+        if (row.valueCNY > 0) {
+            holdingDistribution[row.chartLabel] = row.valueCNY;
+        }
     }
 
     return {
@@ -260,7 +275,7 @@ export function buildAssetListGroups(assetsWithValueCNY = [], groupBy = 'market'
         const totalCNY = rawItems.reduce((sum, item) => sum + getAssetValueCNY(item), 0);
 
         let items = rawItems;
-        if (!isAccountMode && key === '现金' && rawItems.length >= 2) {
+        if (!isAccountMode && key === CASH_EQUIVALENT_MARKET && rawItems.length >= 2) {
             const merged = mergeCashAssets(rawItems);
             items = merged ? [merged] : rawItems;
         }
