@@ -104,7 +104,7 @@ export function showSmartSyncModal(onSynced = null, options = {}) {
 
           <!-- 目标账户选择 + 方式切换 -->
           <div class="form-row" style="align-items: end;">
-            <div class="form-row" style="gap: 8px;">
+            <div class="sync-account-pair">
               <div class="form-group">
                 <label class="form-label" for="sync-account-broker">目标券商 / 平台</label>
                 <input type="text" class="form-input" id="sync-account-broker" list="sync-account-presets" value="${DEFAULT_ACCOUNT}" placeholder="如 IBKR / 东吴证券 / 平安证券">
@@ -112,14 +112,14 @@ export function showSmartSyncModal(onSynced = null, options = {}) {
                   ${PRESET_ACCOUNTS.map(acc => `<option value="${acc}"></option>`).join('')}
                 </datalist>
               </div>
-              <div class="form-group" style="max-width: 145px;">
+              <div class="form-group">
                 <label class="form-label" for="sync-account-suffix">尾号（选填）</label>
-                <input type="text" class="form-input font-mono" id="sync-account-suffix" maxlength="8" placeholder="如 3883 / 1234">
+                <input type="text" class="form-input font-mono" id="sync-account-suffix" maxlength="8" placeholder="3883 / 5801">
               </div>
             </div>
             <div class="form-group">
               <label class="form-label">数据来源</label>
-              <div class="segmented-control" style="width: 100%; justify-content: space-between;">
+              <div class="segmented-control sync-tab-control" style="width: 100%;">
                 <button type="button" class="segmented-btn active flex-1" data-sync-tab="image">截图 AI 识别</button>
                 <button type="button" class="segmented-btn flex-1" data-sync-tab="text">文本快录</button>
                 <button type="button" class="segmented-btn flex-1" data-sync-tab="ibkr">IBKR Flex</button>
@@ -129,10 +129,10 @@ export function showSmartSyncModal(onSynced = null, options = {}) {
 
           <!-- Tab 1: 截图 AI 识别 -->
           <div id="sync-panel-image" class="flex flex-col gap-3">
-            <div class="paste-dropzone" id="sync-paste-zone" tabindex="0">
-              <div class="font-medium text-sm">按 Ctrl+V 直接粘贴截图，或点击选择图片（支持一次多张）</div>
-              <div class="text-xs text-secondary mt-1">支持同花顺、东吴证券、平安证券、雪球、富途、长桥、东方财富、支付宝、银行 App 持仓截图</div>
-              <label class="btn btn-secondary btn-sm btn-file-label mt-3">
+            <div class="paste-dropzone" id="sync-paste-zone">
+              <div class="font-medium text-sm">按 Ctrl+V 直接粘贴截图，或点击下方按钮选图</div>
+              <div class="text-xs text-secondary mt-1">支持同花顺、东吴证券、平安证券、雪球、富途、长桥、东方财富、支付宝等截图（支持一次多张）</div>
+              <label class="btn btn-secondary btn-sm btn-file-label mt-3" for="sync-image-input">
                 ${icons.upload}
                 <span>选择截图文件</span>
                 <input type="file" id="sync-image-input" accept="image/*" multiple>
@@ -302,7 +302,24 @@ export function showSmartSyncModal(onSynced = null, options = {}) {
         }
     });
 
+    let previewObjectUrls = [];
+
+    /**
+     * @brief 释放已生成的图片预览 ObjectURL，避免移动端长列表内存泄漏
+     */
+    const revokePreviewUrls = () => {
+        for (const u of previewObjectUrls) {
+            try {
+                URL.revokeObjectURL(u);
+            } catch {
+                // 忽略释放异常
+            }
+        }
+        previewObjectUrls = [];
+    };
+
     const closeModal = () => {
+        revokePreviewUrls();
         overlay.classList.remove('active');
         setTimeout(() => overlay.remove(), 200);
     };
@@ -321,6 +338,7 @@ export function showSmartSyncModal(onSynced = null, options = {}) {
      * @brief 渲染截图缩略图预览条
      */
     const renderImagePreviews = () => {
+        revokePreviewUrls();
         if (selectedFiles.length === 0) {
             previewStrip.classList.add('hidden');
             previewStrip.innerHTML = '';
@@ -329,6 +347,7 @@ export function showSmartSyncModal(onSynced = null, options = {}) {
         previewStrip.classList.remove('hidden');
         previewStrip.innerHTML = selectedFiles.map((file, idx) => {
             const url = URL.createObjectURL(file);
+            previewObjectUrls.push(url);
             return `
               <div class="image-thumb-item">
                 <img src="${url}" alt="持仓截图 ${idx + 1}">
@@ -339,10 +358,11 @@ export function showSmartSyncModal(onSynced = null, options = {}) {
     };
 
     /**
-     * @brief 刷新 Diff 预览表格（支持单账户与多账户混合预览）
+     * @brief 刷新 Diff 预览表格（强制向服务端拉取最新资产进行对比，支持多账户自动归并）
+     * @param {boolean} [forceRefreshAssets=false] 是否强制重新拉取云端持仓
      */
-    const refreshDiffPreview = async () => {
-        if (!cachedExistingAssets) {
+    const refreshDiffPreview = async (forceRefreshAssets = false) => {
+        if (!cachedExistingAssets || forceRefreshAssets) {
             cachedExistingAssets = await assetService.getAll();
         }
         const fallbackAccount = getSelectedTargetAccount();
@@ -563,9 +583,10 @@ export function showSmartSyncModal(onSynced = null, options = {}) {
                 autoDetectAccount: Boolean(autoDetectChk?.checked),
                 enrichSymbols: true
             });
-            await refreshDiffPreview();
-            const detectedAccounts = [...new Set(incomingItems.map(i => i.account))];
-            showFeedback(`AI 成功识别 ${incomingItems.length} 项记录（涉及账户：${detectedAccounts.join('、')}），请确认下方 Diff 后同步`, 'success');
+            await refreshDiffPreview(true);
+            const resolvedAccounts = [...new Set(currentDiffs.map(d => d.account))];
+            showFeedback(`AI 成功识别 ${incomingItems.length} 项记录（将同步到：${resolvedAccounts.join('、')}），请点击下方「确认同步」`, 'success');
+            diffSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         } catch (err) {
             showFeedback(err.message, 'danger');
         } finally {
@@ -583,8 +604,9 @@ export function showSmartSyncModal(onSynced = null, options = {}) {
             showFeedback('未解析到有效持仓行，请参照示例格式输入', 'warning');
             return;
         }
-        await refreshDiffPreview();
-        showFeedback(`已解析 ${incomingItems.length} 项持仓，请确认下方 Diff`, 'success');
+        await refreshDiffPreview(true);
+        showFeedback(`已解析 ${incomingItems.length} 项持仓，请点击下方「确认同步」`, 'success');
+        diffSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     });
 
     // IBKR Flex 拉取
@@ -632,8 +654,9 @@ export function showSmartSyncModal(onSynced = null, options = {}) {
             if (incomingItems[0]?.account) {
                 setTargetAccountInputs(incomingItems[0].account);
             }
-            await refreshDiffPreview();
+            await refreshDiffPreview(true);
             showFeedback(`已从 IBKR 拉取 ${incomingItems.length} 项持仓与现金余额`, 'success');
+            diffSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         } catch (err) {
             showFeedback(err.message, 'danger');
         } finally {
@@ -658,8 +681,9 @@ export function showSmartSyncModal(onSynced = null, options = {}) {
             if (incomingItems[0]?.account) {
                 setTargetAccountInputs(incomingItems[0].account);
             }
-            await refreshDiffPreview();
+            await refreshDiffPreview(true);
             showFeedback(`已从 XML 文件解析 ${incomingItems.length} 项持仓与现金余额`, 'success');
+            diffSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         } catch (err) {
             showFeedback(`读取 XML 失败: ${err.message}`, 'danger');
         } finally {

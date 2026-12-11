@@ -173,6 +173,34 @@ export function isIbkrAccount(account) {
 }
 
 /**
+ * @brief 结合云端现有持仓自动解析无尾号账户（当同券商有且仅有唯一带尾号子账户时自动归并）
+ * @param {string|null|undefined} account 原始或无尾号账户名称
+ * @param {Array<Object>} [existingAssets=[]] 当前云端全部持仓
+ * @return {string} 解析后的标准账户名称
+ */
+export function resolveTargetAccountAgainstExisting(account, existingAssets = []) {
+    const normalized = normalizeAccountName(account);
+    const { broker, suffix } = parseAccountLabel(normalized);
+    if (suffix || !broker || broker === DEFAULT_ACCOUNT || !Array.isArray(existingAssets)) {
+        return normalized;
+    }
+
+    const brokerSuffixes = new Set();
+    for (const asset of existingAssets) {
+        const parsed = parseAccountLabel(asset?.account);
+        if (parsed.broker === broker && parsed.suffix) {
+            brokerSuffixes.add(parsed.suffix);
+        }
+    }
+
+    if (brokerSuffixes.size === 1) {
+        const [onlySuffix] = brokerSuffixes;
+        return formatAccountName(broker, onlySuffix);
+    }
+    return normalized;
+}
+
+/**
  * @brief 规范化用于匹配 Diff 的证券代码
  * @param {string|null} symbol 原始股票代码
  * @param {string} market 所属市场
@@ -226,7 +254,7 @@ export function buildAssetMatchKey(item) {
                 new RegExp(`^${escaped}(?:\\s*[(（][^()（）]*[)）])?[\\s·:：\\-]*`, 'i'),
                 ''
             ).trim();
-            if (stripped && /(现金|cash)$/i.test(stripped)) {
+            if (stripped && stripped !== nameKey && /(现金|cash)$/i.test(stripped)) {
                 nameKey = stripped;
                 break;
             }
@@ -628,8 +656,19 @@ export function mergeIncomingItems(items = [], targetAccount = DEFAULT_ACCOUNT, 
                 ? (raw.type === '短债ETF' ? '现金等价物' : (raw.type || (initialMarket === '国债' ? '债券' : '现金')))
                 : (raw.type || '股票'));
 
+        let resolvedName = String(raw.name || symbol || '未命名资产').trim();
+        if (!symbol && market === CASH_EQUIVALENT_MARKET) {
+            const { broker: accBroker, suffix: accSuffix } = parseAccountLabel(account);
+            if (accSuffix && accBroker !== DEFAULT_ACCOUNT && resolvedName.startsWith(accBroker) && !resolvedName.startsWith(account)) {
+                const afterBroker = resolvedName.slice(accBroker.length);
+                if (!afterBroker || /^[\s·:：\-]/.test(afterBroker)) {
+                    resolvedName = `${account}${afterBroker}`;
+                }
+            }
+        }
+
         const normalized = {
-            name: String(raw.name || symbol || '未命名资产').trim(),
+            name: resolvedName,
             symbol,
             market,
             currency,
@@ -668,24 +707,35 @@ export function mergeIncomingItems(items = [], targetAccount = DEFAULT_ACCOUNT, 
  * @return {{ account: string, added: Array, updated: Array, unchanged: Array, removed: Array }} Diff 对比结果
  */
 export function computeAccountDiff(existingAssets = [], incomingItems = [], account = DEFAULT_ACCOUNT) {
-    const targetAccount = normalizeAccountName(account);
+    const targetAccount = resolveTargetAccountAgainstExisting(account, existingAssets);
     const { broker: targetBroker, suffix: targetSuffix } = parseAccountLabel(targetAccount);
     const otherSuffixedExists = Boolean(targetSuffix) && existingAssets.some(asset => {
         const parsed = parseAccountLabel(asset.account);
         return parsed.broker === targetBroker && parsed.suffix && parsed.suffix !== targetSuffix;
     });
-    // 当目标账户带尾号且云端不存在同券商其他尾号子账户时，平滑原地升级无尾号旧账户记录
-    const scopedExisting = existingAssets.filter(asset => {
-        const norm = normalizeAccountName(asset.account);
-        if (norm === targetAccount) return true;
-        return Boolean(targetSuffix) && !otherSuffixedExists && norm === targetBroker;
-    });
+    // 当目标账户带尾号且云端不存在同券商其他尾号子账户时，平滑原地升级并归并无尾号旧账户记录
+    const scopedExisting = existingAssets
+        .filter(asset => {
+            const norm = normalizeAccountName(asset.account);
+            if (norm === targetAccount) return true;
+            return Boolean(targetSuffix) && !otherSuffixedExists && norm === targetBroker;
+        })
+        .sort((a, b) => {
+            const aExact = normalizeAccountName(a.account) === targetAccount ? 0 : 1;
+            const bExact = normalizeAccountName(b.account) === targetAccount ? 0 : 1;
+            return aExact - bExact;
+        });
     const mergedIncoming = mergeIncomingItems(incomingItems, targetAccount);
 
     const existingMap = new Map();
+    const duplicateScopedAssets = [];
     for (const asset of scopedExisting) {
         const key = buildAssetMatchKey(asset);
-        existingMap.set(key, asset);
+        if (!existingMap.has(key)) {
+            existingMap.set(key, asset);
+        } else {
+            duplicateScopedAssets.push(asset);
+        }
     }
 
     // 当同步任意具名账户时，平滑接管此前录入在“默认账户”中的同代码历史持仓，避免重复
@@ -750,7 +800,9 @@ export function computeAccountDiff(existingAssets = [], incomingItems = [], acco
         }
     }
 
-    const removed = scopedExisting.filter(asset => !matchedKeys.has(buildAssetMatchKey(asset)));
+    const duplicateMatched = duplicateScopedAssets.filter(asset => matchedKeys.has(buildAssetMatchKey(asset)));
+    const unmatchedScoped = scopedExisting.filter(asset => !matchedKeys.has(buildAssetMatchKey(asset)));
+    const removed = Array.from(new Map([...unmatchedScoped, ...duplicateMatched].map(a => [a.id, a])).values());
 
     // 美股持仓全部以 IBKR 为准：同步 IBKR 时一并清理“默认账户”中已清仓的旧美股记录
     if (isIbkrAccount(targetAccount)) {
@@ -785,7 +837,8 @@ export function computeAccountDiff(existingAssets = [], incomingItems = [], acco
 export function computeMultiAccountDiffs(existingAssets = [], incomingItems = [], fallbackAccount = DEFAULT_ACCOUNT) {
     const grouped = new Map();
     for (const item of incomingItems) {
-        const acc = normalizeAccountName(item?.account || fallbackAccount);
+        const rawAcc = item?.account || fallbackAccount;
+        const acc = resolveTargetAccountAgainstExisting(rawAcc, existingAssets);
         if (!grouped.has(acc)) {
             grouped.set(acc, []);
         }
@@ -930,47 +983,92 @@ export async function enrichHoldingsWithStockApi(items = [], searchFn = searchSt
 }
 
 /**
- * @brief 将上传或粘贴的图片文件压缩为 Base64 JPEG
+ * @brief 将上传或粘贴的图片文件压缩为 Base64 JPEG（优先使用 createImageBitmap 自动处理手机 EXIF 方向）
  * @param {File|Blob} file 图片文件对象
  * @return {Promise<{ mimeType: string, data: string }>} Base64 图像载荷
  */
-function compressImageToBase64(file) {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onerror = () => reject(new Error('读取图片失败'));
-        reader.onload = () => {
-            const img = new Image();
-            img.onerror = () => reject(new Error('无法解析图片格式'));
-            img.onload = () => {
-                const maxSide = 1600;
-                let { width, height } = img;
-                if (width > maxSide || height > maxSide) {
-                    const ratio = Math.min(maxSide / width, maxSide / height);
-                    width = Math.round(width * ratio);
-                    height = Math.round(height * ratio);
-                }
+async function compressImageToBase64(file) {
+    const maxSide = 1600;
+    const renderCanvasToBase64 = (source, rawWidth, rawHeight) => {
+        let width = rawWidth;
+        let height = rawHeight;
+        if (width > maxSide || height > maxSide) {
+            const ratio = Math.min(maxSide / width, maxSide / height);
+            width = Math.round(width * ratio);
+            height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, width);
+        canvas.height = Math.max(1, height);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        const base64 = dataUrl.split(',')[1] || '';
+        if (!base64) {
+            throw new Error('图片编码失败，请重试或换一张截图');
+        }
+        return { mimeType: 'image/jpeg', data: base64 };
+    };
 
-                const canvas = document.createElement('canvas');
-                canvas.width = width;
-                canvas.height = height;
-                const ctx = canvas.getContext('2d');
-                ctx.drawImage(img, 0, 0, width, height);
+    if (typeof createImageBitmap === 'function') {
+        try {
+            const bitmap = await createImageBitmap(file);
+            try {
+                return renderCanvasToBase64(bitmap, bitmap.width, bitmap.height);
+            } finally {
+                bitmap.close?.();
+            }
+        } catch {
+            // 部分浏览器对特定格式 createImageBitmap 失败时回退至 Image 加载
+        }
+    }
 
-                const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-                const base64 = dataUrl.split(',')[1];
-                resolve({ mimeType: 'image/jpeg', data: base64 });
-            };
-            img.src = reader.result;
+    return await new Promise((resolve, reject) => {
+        const useObjectUrl = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function';
+        const objectUrl = useObjectUrl ? URL.createObjectURL(file) : null;
+        const img = new Image();
+
+        const cleanup = () => {
+            if (objectUrl && typeof URL.revokeObjectURL === 'function') {
+                URL.revokeObjectURL(objectUrl);
+            }
         };
-        reader.readAsDataURL(file);
+
+        img.onload = () => {
+            try {
+                resolve(renderCanvasToBase64(img, img.naturalWidth || img.width, img.naturalHeight || img.height));
+            } catch (err) {
+                reject(err);
+            } finally {
+                cleanup();
+            }
+        };
+
+        img.onerror = () => {
+            cleanup();
+            reject(new Error('无法解析该图片格式（若为苹果 HEIC 原图，请先截图或转为 JPG 后再上传）'));
+        };
+
+        if (objectUrl) {
+            img.src = objectUrl;
+        } else {
+            const reader = new FileReader();
+            reader.onerror = () => reject(new Error('读取图片失败'));
+            reader.onload = () => {
+                img.src = reader.result;
+            };
+            reader.readAsDataURL(file);
+        }
     });
 }
 
 /** @brief Gemini 视觉识别优先模型列表（遇 404 下线或 503 繁忙时自动顺延降级） */
 export const GEMINI_VISION_MODELS = [
-    'gemini-3.5-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-2.5-flash'
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-2.0-flash'
 ];
 
 /**
@@ -999,21 +1097,26 @@ function formatGeminiHttpError(status, errBody = '') {
 }
 
 /**
- * @brief 调用 Gemini generateContent 接口（支持按模型优先级自动降级重试）
+ * @brief 调用 Gemini generateContent 接口（直连优先，网络受阻时自动通过同源 /api/gemini/generate 代理并按模型列表降级）
  * @param {string} apiKey 用户的 Gemini API Key
  * @param {Object} payload 请求体载荷
  * @return {Promise<{ ok: boolean, model: string, status: number, data?: Object, errBody?: string }>} 调用结果
  */
 async function callGeminiGenerateContent(apiKey, payload) {
     let lastFailure = { ok: false, model: GEMINI_VISION_MODELS[0], status: 0, errBody: '' };
+    const canUseProxy = typeof window !== 'undefined' && /^https?:/i.test(window.location?.protocol || '');
 
     for (const model of GEMINI_VISION_MODELS) {
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const directEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
         try {
-            const response = await fetch(endpoint, {
+            const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+                ? AbortSignal.timeout(20000)
+                : undefined;
+            const response = await fetch(directEndpoint, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
+                body: JSON.stringify(payload),
+                ...(signal ? { signal } : {})
             });
 
             if (response.ok) {
@@ -1024,12 +1127,34 @@ async function callGeminiGenerateContent(apiKey, payload) {
             const errBody = await response.text().catch(() => '');
             lastFailure = { ok: false, model, status: response.status, errBody };
 
-            // 仅在模型不可用(404)、高负载(503)或单模型限流(429)时降级尝试下一模型
             if (![404, 503, 429].includes(response.status)) {
                 return lastFailure;
             }
+            continue;
         } catch (err) {
             lastFailure = { ok: false, model, status: 0, errBody: err?.message || 'network error' };
+        }
+
+        // 直连网络失败或超时（如国内手机未开代理）时，自动切换同源云函数代理
+        if (canUseProxy) {
+            try {
+                const proxyResp = await fetch('/api/gemini/generate', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ apiKey, model, payload })
+                });
+                if (proxyResp.ok) {
+                    const data = await proxyResp.json();
+                    return { ok: true, model, status: proxyResp.status, data };
+                }
+                const errBody = await proxyResp.text().catch(() => '');
+                lastFailure = { ok: false, model, status: proxyResp.status, errBody };
+                if (![404, 503, 429].includes(proxyResp.status)) {
+                    return lastFailure;
+                }
+            } catch (proxyErr) {
+                lastFailure = { ok: false, model, status: 0, errBody: proxyErr?.message || 'proxy network error' };
+            }
         }
     }
 
@@ -1156,13 +1281,18 @@ export async function parseHoldingsFromImages(files = [], account = DEFAULT_ACCO
     }
 
     const fallbackAccount = normalizeAccountName(account);
-    const fallbackSuffix = parseAccountLabel(fallbackAccount).suffix;
+    const { broker: fallbackBroker, suffix: fallbackSuffix } = parseAccountLabel(fallbackAccount);
     const prepared = parsed.map(item => {
         const detectedAcc = String(item?.account || '').trim();
         const detectedSuffix = extractAccountSuffix(item?.accountSuffix);
-        const targetAcc = autoDetectAccount && detectedAcc && detectedAcc !== DEFAULT_ACCOUNT
-            ? normalizeAccountName(detectedAcc, detectedSuffix)
-            : normalizeAccountName(fallbackAccount, detectedSuffix || fallbackSuffix);
+        const detectedParsed = detectedAcc ? parseAccountLabel(detectedAcc) : { broker: '', suffix: '' };
+        let targetAcc;
+        if (autoDetectAccount && detectedAcc && detectedAcc !== DEFAULT_ACCOUNT) {
+            const inheritedSuffix = detectedSuffix || detectedParsed.suffix || (detectedParsed.broker === fallbackBroker ? fallbackSuffix : '');
+            targetAcc = normalizeAccountName(detectedParsed.broker || detectedAcc, inheritedSuffix);
+        } else {
+            targetAcc = normalizeAccountName(fallbackAccount, detectedSuffix || detectedParsed.suffix || fallbackSuffix);
+        }
 
         let nextName = item?.name;
         const { broker: accBroker } = parseAccountLabel(targetAcc);
