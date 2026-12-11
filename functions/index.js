@@ -125,7 +125,37 @@ exports.api = onRequest(async (req, res) => {
       return;
     }
 
+    /**
+     * @brief Gemini 视觉识别同源云端代理（POST /api/gemini/generate）
+     * @details 当手机端直连 Google API 网络受限时作为云端兜底中转通道
+     */
+    if (path === '/gemini/generate' && req.method === 'POST') {
+      const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+      const apiKey = String(body.apiKey || '').trim();
+      const model = String(body.model || '').trim();
+      const payload = body.payload;
 
+      if (!apiKey || !model || !payload || typeof payload !== 'object') {
+        res.status(400).json({ error: '缺少 apiKey、model 或 payload' });
+        return;
+      }
+      if (!/^[a-zA-Z0-9._-]+$/.test(model)) {
+        res.status(400).json({ error: '无效的模型名称' });
+        return;
+      }
+
+      const upstreamUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const upstreamResp = await fetch(upstreamUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const respText = await upstreamResp.text();
+      res.status(upstreamResp.status);
+      res.set('Content-Type', upstreamResp.headers.get('content-type') || 'application/json');
+      res.send(respText);
+      return;
+    }
 
     res.status(404).json({ error: 'not found' });
   } catch (error) {

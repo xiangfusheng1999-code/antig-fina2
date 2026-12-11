@@ -1790,6 +1790,15 @@ code {
         flex-wrap: wrap;
     }
 
+    .sync-account-pair {
+        grid-template-columns: minmax(0, 1fr) 104px;
+    }
+
+    .sync-tab-control .segmented-btn {
+        padding: 6px 6px;
+        font-size: 0.72rem;
+    }
+
     .modal-footer .btn {
         flex: 1 1 auto;
     }
@@ -1805,6 +1814,12 @@ code {
 /* ============================================
    Smart Account Sync & Diff Preview
    ============================================ */
+
+.sync-account-pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 128px;
+    gap: 8px;
+}
 
 .paste-dropzone {
     display: flex;

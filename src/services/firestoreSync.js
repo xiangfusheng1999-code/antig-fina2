@@ -7,7 +7,9 @@ import {
     collection,
     doc,
     getDocs,
+    getDocsFromServer,
     getDoc,
+    getDocFromServer,
     addDoc,
     setDoc,
     updateDoc,
@@ -30,6 +32,56 @@ function getAssetsCollection() {
 }
 
 /**
+ * @brief 优先从 Firestore 服务端拉取查询集合，避免移动端恢复后读到过时离线缓存；离线时自动回退本地缓存
+ * @param {import('firebase/firestore').Query} q Firestore 查询对象
+ * @return {Promise<import('firebase/firestore').QuerySnapshot>} 查询快照
+ */
+async function getDocsPreferServer(q) {
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        try {
+            return await getDocsFromServer(q);
+        } catch {
+            // 网络不可用或服务端超时，回退默认读取以利用离线缓存
+        }
+    }
+    return await getDocs(q);
+}
+
+/**
+ * @brief 优先从 Firestore 服务端读取单条文档，离线时自动回退本地缓存
+ * @param {import('firebase/firestore').DocumentReference} docRef 文档引用
+ * @return {Promise<import('firebase/firestore').DocumentSnapshot>} 文档快照
+ */
+async function getDocPreferServer(docRef) {
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        try {
+            return await getDocFromServer(docRef);
+        } catch {
+            // 网络不可用或服务端超时，回退默认读取
+        }
+    }
+    return await getDoc(docRef);
+}
+
+/**
+ * @brief 清理待写入 Firestore 的资产字段（剔除 id 与 undefined 值）
+ * @param {Object} asset 原始资产对象
+ * @return {Object} 可安全写入 Firestore 的字段对象
+ */
+export function sanitizeAssetPayload(asset = {}) {
+    const cleaned = {};
+    for (const [k, v] of Object.entries(asset || {})) {
+        if (k === 'id' || v === undefined) continue;
+        cleaned[k] = v;
+    }
+    return {
+        ...cleaned,
+        quantity: parseFloat(asset?.quantity) || 0,
+        price: parseFloat(asset?.price) || 0
+    };
+}
+
+/**
  * Firestore Asset Service - 公共同步
  */
 export const firestoreAssetService = {
@@ -39,7 +91,7 @@ export const firestoreAssetService = {
     async getAll() {
         try {
             const q = query(getAssetsCollection(), orderBy('createdAt', 'desc'));
-            const snapshot = await getDocs(q);
+            const snapshot = await getDocsPreferServer(q);
             return snapshot.docs.map(doc => ({
                 id: doc.id,
                 ...doc.data()
@@ -56,7 +108,7 @@ export const firestoreAssetService = {
     async getById(id) {
         try {
             const docRef = doc(getAssetsCollection(), id);
-            const docSnap = await getDoc(docRef);
+            const docSnap = await getDocPreferServer(docRef);
             if (docSnap.exists()) {
                 return { id: docSnap.id, ...docSnap.data() };
             }
@@ -73,9 +125,7 @@ export const firestoreAssetService = {
     async add(asset) {
         try {
             const docRef = await addDoc(getAssetsCollection(), {
-                ...asset,
-                quantity: parseFloat(asset.quantity) || 0,
-                price: parseFloat(asset.price) || 0,
+                ...sanitizeAssetPayload(asset),
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp()
             });
@@ -93,9 +143,7 @@ export const firestoreAssetService = {
         try {
             const docRef = doc(getAssetsCollection(), id);
             await updateDoc(docRef, {
-                ...asset,
-                quantity: parseFloat(asset.quantity) || 0,
-                price: parseFloat(asset.price) || 0,
+                ...sanitizeAssetPayload(asset),
                 updatedAt: serverTimestamp()
             });
             return true;
@@ -131,9 +179,7 @@ export const firestoreAssetService = {
             for (const asset of assets) {
                 const docRef = doc(assetsRef);
                 batch.set(docRef, {
-                    ...asset,
-                    quantity: parseFloat(asset.quantity) || 0,
-                    price: parseFloat(asset.price) || 0,
+                    ...sanitizeAssetPayload(asset),
                     createdAt: serverTimestamp(),
                     updatedAt: serverTimestamp()
                 });
@@ -225,7 +271,7 @@ export const firestoreSettingsService = {
      */
     async getAll() {
         try {
-            const docSnap = await getDoc(getGlobalSettingsDocRef());
+            const docSnap = await getDocPreferServer(getGlobalSettingsDocRef());
             return docSnap.exists() ? { ...docSnap.data() } : {};
         } catch (error) {
             console.error('Firestore settings getAll error:', error);
