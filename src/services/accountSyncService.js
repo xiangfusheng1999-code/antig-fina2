@@ -1064,25 +1064,88 @@ async function compressImageToBase64(file) {
     });
 }
 
-/** @brief Gemini 视觉识别优先模型列表（遇 404 下线或 503 繁忙时自动顺延降级） */
+/** @brief Gemini 视觉识别优先模型列表（优先使用官方常青别名与现役 3.x Flash 模型，遇 404/503/429 自动降级） */
 export const GEMINI_VISION_MODELS = [
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-2.0-flash'
+    'gemini-3-flash-preview',
+    'gemini-flash-latest',
+    'gemini-flash-lite-latest',
+    'gemini-3.8-flash'
 ];
+
+/**
+ * @brief 从 Gemini generateContent 响应中提取正文文本（自动过滤思维链 thought 分片）
+ * @param {Object} result Gemini API 返回的 JSON 响应对象
+ * @return {string} 过滤思考过程后的有效正文文本
+ */
+export function extractGeminiResponseText(result) {
+    const parts = result?.candidates?.[0]?.content?.parts || [];
+    const textParts = parts
+        .filter(p => !p?.thought && typeof p?.text === 'string')
+        .map(p => p.text)
+        .join('\n')
+        .trim();
+    if (textParts) {
+        return textParts;
+    }
+    return parts.find(p => typeof p?.text === 'string')?.text || '';
+}
+
+/**
+ * @brief 当预设模型均返回 404 时，动态查询当前 Key 可用的在线 Flash 模型列表作自愈兜底
+ * @param {string} apiKey 用户的 Gemini API Key
+ * @param {Array<string>} [excludedModels=[]] 已尝试过的模型名称列表
+ * @return {Promise<Array<string>>} 最多 2 个优先可用模型名称
+ */
+async function discoverAvailableFlashModels(apiKey, excludedModels = []) {
+    try {
+        const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(8000)
+            : undefined;
+        const listUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
+        const resp = await fetch(listUrl, signal ? { signal } : undefined);
+        if (!resp.ok) {
+            return [];
+        }
+        const data = await resp.json();
+        const excluded = new Set(excludedModels);
+        const candidates = (data.models || [])
+            .filter(m => Array.isArray(m?.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+            .map(m => String(m?.name || '').replace(/^models\//i, '').trim())
+            .filter(name => (
+                name
+                && !excluded.has(name)
+                && /^gemini-.*flash/i.test(name)
+                && !/(tts|image|transcribe|computer-use|audio|robotics|omni)/i.test(name)
+            ));
+
+        candidates.sort((a, b) => {
+            const aLatest = a.endsWith('-latest') ? 1 : 0;
+            const bLatest = b.endsWith('-latest') ? 1 : 0;
+            if (aLatest !== bLatest) return bLatest - aLatest;
+            const aVer = parseFloat((a.match(/gemini-(\d+(?:\.\d+)?)/i) || [])[1] || '0');
+            const bVer = parseFloat((b.match(/gemini-(\d+(?:\.\d+)?)/i) || [])[1] || '0');
+            return bVer - aVer;
+        });
+
+        return candidates.slice(0, 2);
+    } catch {
+        return [];
+    }
+}
 
 /**
  * @brief 解析 Gemini 接口 HTTP 错误为友好的中文提示
  * @param {number} status HTTP 状态码
  * @param {string} [errBody=''] 响应文本
+ * @param {string} [model=''] 最后一次尝试的模型名称
  * @return {string} 中文错误说明
  */
-function formatGeminiHttpError(status, errBody = '') {
+function formatGeminiHttpError(status, errBody = '', model = '') {
     if (status === 402) {
         return 'Gemini API 预付额度已用尽 (HTTP 402)，请前往 https://ai.studio/projects 检查账单/充值或更换免费层 API Key。';
     }
     if (status === 404) {
-        return 'Gemini 目标模型当前不可用或已下线 (HTTP 404)，已尝试备用模型但仍失败。';
+        return `Gemini 目标模型当前不可用或已下线 (HTTP 404${model ? `: ${model}` : ''})，已尝试自动切换备用模型但仍失败。`;
     }
     if (status === 429) {
         return 'Gemini API 请求过于频繁触发限流 (HTTP 429)，请稍等几十秒后重试。';
@@ -1097,20 +1160,22 @@ function formatGeminiHttpError(status, errBody = '') {
 }
 
 /**
- * @brief 调用 Gemini generateContent 接口（直连优先，网络受阻时自动通过同源 /api/gemini/generate 代理并按模型列表降级）
+ * @brief 尝试使用单个指定模型调用 Gemini 接口（直连优先，网络受阻时切换同源代理）
  * @param {string} apiKey 用户的 Gemini API Key
+ * @param {string} model 模型名称
  * @param {Object} payload 请求体载荷
- * @return {Promise<{ ok: boolean, model: string, status: number, data?: Object, errBody?: string }>} 调用结果
+ * @param {{ canUseProxy: boolean, skipDirect: boolean }} options 通道控制选项
+ * @return {Promise<{ ok: boolean, model: string, status: number, data?: Object, errBody?: string, directFailed?: boolean }>} 单次尝试结果
  */
-async function callGeminiGenerateContent(apiKey, payload) {
-    let lastFailure = { ok: false, model: GEMINI_VISION_MODELS[0], status: 0, errBody: '' };
-    const canUseProxy = typeof window !== 'undefined' && /^https?:/i.test(window.location?.protocol || '');
+async function attemptSingleGeminiModel(apiKey, model, payload, { canUseProxy, skipDirect }) {
+    let directFailed = skipDirect;
+    let failure = { ok: false, model, status: 0, errBody: '', directFailed };
 
-    for (const model of GEMINI_VISION_MODELS) {
+    if (!skipDirect) {
         const directEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
         try {
             const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-                ? AbortSignal.timeout(20000)
+                ? AbortSignal.timeout(25000)
                 : undefined;
             const response = await fetch(directEndpoint, {
                 method: 'POST',
@@ -1121,39 +1186,88 @@ async function callGeminiGenerateContent(apiKey, payload) {
 
             if (response.ok) {
                 const data = await response.json();
-                return { ok: true, model, status: response.status, data };
+                return { ok: true, model, status: response.status, data, directFailed: false };
             }
 
             const errBody = await response.text().catch(() => '');
-            lastFailure = { ok: false, model, status: response.status, errBody };
-
-            if (![404, 503, 429].includes(response.status)) {
-                return lastFailure;
-            }
-            continue;
+            return { ok: false, model, status: response.status, errBody, directFailed: false };
         } catch (err) {
-            lastFailure = { ok: false, model, status: 0, errBody: err?.message || 'network error' };
+            directFailed = true;
+            failure = { ok: false, model, status: 0, errBody: err?.message || 'network error', directFailed: true };
+        }
+    }
+
+    // 直连网络失败或超时（如国内手机未开代理）时，自动切换同源云函数代理
+    if (canUseProxy) {
+        try {
+            const proxySignal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+                ? AbortSignal.timeout(30000)
+                : undefined;
+            const proxyResp = await fetch('/api/gemini/generate', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ apiKey, model, payload }),
+                ...(proxySignal ? { signal: proxySignal } : {})
+            });
+            if (proxyResp.ok) {
+                const data = await proxyResp.json();
+                return { ok: true, model, status: proxyResp.status, data, directFailed };
+            }
+            const errBody = await proxyResp.text().catch(() => '');
+            return { ok: false, model, status: proxyResp.status, errBody, directFailed };
+        } catch (proxyErr) {
+            return { ok: false, model, status: 0, errBody: proxyErr?.message || 'proxy network error', directFailed };
+        }
+    }
+
+    return failure;
+}
+
+/**
+ * @brief 调用 Gemini generateContent 接口（按优先级尝试多模型并支持 404 时动态自愈拉取在线模型）
+ * @param {string} apiKey 用户的 Gemini API Key
+ * @param {Object} payload 请求体载荷
+ * @return {Promise<{ ok: boolean, model: string, status: number, data?: Object, errBody?: string }>} 调用结果
+ */
+async function callGeminiGenerateContent(apiKey, payload) {
+    let lastFailure = { ok: false, model: GEMINI_VISION_MODELS[0], status: 0, errBody: '' };
+    const canUseProxy = typeof window !== 'undefined' && /^https?:/i.test(window.location?.protocol || '');
+    let directNetworkFailed = false;
+    const triedModels = [];
+
+    for (const model of GEMINI_VISION_MODELS) {
+        triedModels.push(model);
+        const attempt = await attemptSingleGeminiModel(apiKey, model, payload, {
+            canUseProxy,
+            skipDirect: directNetworkFailed && canUseProxy
+        });
+        if (attempt.directFailed) {
+            directNetworkFailed = true;
+        }
+        if (attempt.ok) {
+            return { ok: true, model: attempt.model, status: attempt.status, data: attempt.data };
         }
 
-        // 直连网络失败或超时（如国内手机未开代理）时，自动切换同源云函数代理
-        if (canUseProxy) {
-            try {
-                const proxyResp = await fetch('/api/gemini/generate', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ apiKey, model, payload })
-                });
-                if (proxyResp.ok) {
-                    const data = await proxyResp.json();
-                    return { ok: true, model, status: proxyResp.status, data };
-                }
-                const errBody = await proxyResp.text().catch(() => '');
-                lastFailure = { ok: false, model, status: proxyResp.status, errBody };
-                if (![404, 503, 429].includes(proxyResp.status)) {
-                    return lastFailure;
-                }
-            } catch (proxyErr) {
-                lastFailure = { ok: false, model, status: 0, errBody: proxyErr?.message || 'proxy network error' };
+        lastFailure = { ok: false, model: attempt.model, status: attempt.status, errBody: attempt.errBody };
+        if (attempt.status !== 0 && ![404, 503, 429].includes(attempt.status)) {
+            return lastFailure;
+        }
+    }
+
+    // 若静态模型清单全部返回 404（模型迭代下线），自动查询最新在线 Flash 模型并重试
+    if (lastFailure.status === 404 && !directNetworkFailed) {
+        const dynamicModels = await discoverAvailableFlashModels(apiKey, triedModels);
+        for (const model of dynamicModels) {
+            const attempt = await attemptSingleGeminiModel(apiKey, model, payload, {
+                canUseProxy,
+                skipDirect: false
+            });
+            if (attempt.ok) {
+                return { ok: true, model: attempt.model, status: attempt.status, data: attempt.data };
+            }
+            lastFailure = { ok: false, model: attempt.model, status: attempt.status, errBody: attempt.errBody };
+            if (attempt.status !== 0 && ![404, 503, 429].includes(attempt.status)) {
+                return lastFailure;
             }
         }
     }
@@ -1190,7 +1304,7 @@ export async function testGeminiApiKey(geminiApiKey = '') {
         ok: false,
         status: res.status,
         model: res.model,
-        message: formatGeminiHttpError(res.status, res.errBody)
+        message: formatGeminiHttpError(res.status, res.errBody, res.model)
     };
 }
 
@@ -1259,11 +1373,11 @@ export async function parseHoldingsFromImages(files = [], account = DEFAULT_ACCO
     });
 
     if (!res.ok) {
-        throw new Error(formatGeminiHttpError(res.status, res.errBody));
+        throw new Error(formatGeminiHttpError(res.status, res.errBody, res.model));
     }
 
     const result = res.data;
-    const rawText = result?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    const rawText = extractGeminiResponseText(result);
     const cleanedJson = rawText
         .replace(/^```(?:json)?\s*/i, '')
         .replace(/\s*```$/i, '')
